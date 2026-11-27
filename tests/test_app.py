@@ -36,9 +36,11 @@ def test_state_static_assets_and_saved_report(web):
     with urllib.request.urlopen(base + "/api/state") as response:
         state = json.load(response)
     assert state["active_run"]["run_id"] == run_id
+    assert state["scan_status"]["phase"] and state["scan_status"]["checked_at"]
     with urllib.request.urlopen(base + "/") as response:
         html = response.read().decode()
     assert "dashboard.js" in html and 'src="/' not in html
+    assert 'id="scan-status-panel"' in html and 'id="scan-errors"' in html
     with urllib.request.urlopen(base + f"/report?run_id={run_id}&ticker=GOOGL") as response:
         report = response.read().decode()
     assert "BUY" in report and "184.91" in report and "4.25R" in report

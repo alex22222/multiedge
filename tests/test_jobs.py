@@ -2,6 +2,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from multiedge.dashboard import ResearchService
 from multiedge.jobs import daily, main
 from multiedge.research import build_local_run
@@ -125,3 +127,73 @@ def test_monitor_cli_preserves_partial_status_in_receipt(tmp_path, monkeypatch):
     receipt = json.loads((tmp_path / "last-paper-monitor.json").read_text())
     assert receipt["status"] == "partial" and receipt["errors"]["SPX"] == "offline"
     assert receipt["command"] == "monitor"
+
+
+@pytest.mark.parametrize("when,status", [("2026-11-26T23:30:00+00:00", "market_closed"),
+                                         ("2026-11-27T17:59:00+00:00", "waiting_scan")])
+def test_yahoo_holiday_and_unfinished_session_never_scan_or_touch_paper(tmp_path, monkeypatch, when, status):
+    monkeypatch.setattr("multiedge.jobs.utc_now", lambda: when)
+    monkeypatch.setattr("multiedge.jobs.build_local_run", lambda *a, **k: pytest.fail("must not fetch unfinished/closed data"))
+    monkeypatch.setattr(ResearchService, "paper", lambda *a, **k: pytest.fail("must preserve Paper"))
+    universe = tmp_path / "universe.json"
+    universe.write_text('["SNDK"]')
+    result = daily(DATA, tmp_path, universe)
+    assert result["status"] == status
+    assert ResearchService(DATA, tmp_path).store.runs() == []
+
+
+def test_daily_rejects_a_stale_index_instead_of_replaying_the_prior_scan(tmp_path, monkeypatch):
+    monkeypatch.setattr("multiedge.jobs.utc_now", lambda: "2026-11-27T23:30:00+00:00")
+    run = build_local_run(["GOOGL"], "2025-08-01", DATA)
+    run.update(as_of="2026-11-25", requested_as_of="2026-11-27")
+    monkeypatch.setattr("multiedge.jobs.build_local_run", lambda *a, **k: run)
+    monkeypatch.setattr(ResearchService, "paper", lambda *a, **k: pytest.fail("stale index must not enroll"))
+    universe = tmp_path / "universe.json"
+    universe.write_text('["GOOGL"]')
+    with pytest.raises(ValueError, match="指数.*2026-11-25.*2026-11-27"):
+        daily(DATA, tmp_path, universe)
+    assert ResearchService(DATA, tmp_path).store.runs() == []
+
+
+def test_daily_failure_receipt_has_ticker_reason_and_preserves_closed_history(tmp_path, monkeypatch):
+    from tests.test_paper_history import history
+    service = ResearchService(DATA, tmp_path)
+    original = service.store.save_paper(history())
+    run = build_local_run(["MISSING"], "2025-08-01", DATA)
+    run.update(as_of="2026-11-27", requested_as_of="2026-11-27")
+    run["results"][0].update(ticker="SNDK", error="个股2026-11-19与指数2026-11-27不一致")
+    monkeypatch.setattr("multiedge.jobs.utc_now", lambda: "2026-11-27T23:30:00+00:00")
+    monkeypatch.setattr("multiedge.jobs.build_local_run", lambda *a, **k: run)
+    monkeypatch.setattr(ResearchService, "paper", lambda *a, **k: pytest.fail("failed rows must not enroll"))
+    universe = tmp_path / "universe.json"
+    universe.write_text('["SNDK"]')
+    monkeypatch.setattr("sys.argv", ["multiedge.jobs", "daily", "--state-dir", str(tmp_path), "--universe", str(universe)])
+    with pytest.raises(SystemExit) as failure:
+        main()
+    assert failure.value.code == 1
+    receipt = json.loads((tmp_path / "last-scan.json").read_text())
+    assert receipt["status"] == "failed" and receipt["run_id"]
+    assert receipt["errors"] == [{"ticker": "SNDK", "error": run["results"][0]["error"]}]
+    assert receipt["session_date"] == "2026-11-27"
+    assert service.store.get_paper(original["account_id"]) == original
+
+
+def test_seed_preserves_the_legacy_daily_receipt_in_the_durable_scan_file(tmp_path, monkeypatch):
+    original = {"command": "daily", "status": "failed", "observed_at": "2026-11-26T23:30:57+00:00", "error": "SNDK日期不一致"}
+    (tmp_path / "last-job.json").write_text(json.dumps(original))
+    monkeypatch.setattr("multiedge.jobs.seed", lambda *a: {"runs": 0})
+    monkeypatch.setattr("sys.argv", ["multiedge.jobs", "seed", "--state-dir", str(tmp_path)])
+    main()
+    assert json.loads((tmp_path / "last-scan.json").read_text()) == original
+    assert json.loads((tmp_path / "last-job.json").read_text())["command"] == "seed"
+
+
+def test_closed_day_cli_receipt_is_a_skip_without_fabricated_results(tmp_path, monkeypatch):
+    monkeypatch.setattr("multiedge.jobs.utc_now", lambda: "2026-11-26T23:30:00+00:00")
+    monkeypatch.setattr("multiedge.jobs.build_local_run", lambda *a, **k: pytest.fail("holiday must not scan"))
+    monkeypatch.setattr("sys.argv", ["multiedge.jobs", "daily", "--state-dir", str(tmp_path)])
+    main()
+    receipt = json.loads((tmp_path / "last-scan.json").read_text())
+    assert receipt["status"] == "market_closed"
+    assert receipt["result"]["reason"] == "感恩节" and "counts" not in receipt["result"]
+    assert ResearchService(DATA, tmp_path).store.papers() == []

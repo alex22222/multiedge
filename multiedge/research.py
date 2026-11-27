@@ -332,22 +332,23 @@ def build_local_run(tickers, as_of, data_dir="data", allow_download=False, sourc
         raise ValueError("未知行情源")
     if not tickers:
         raise ValueError("股票池不能为空")
-    def prices(ticker):
+    def prices(ticker, end=as_of):
         if provider == "yahoo":
             from .market import fetch_yahoo_daily
-            return fetch_yahoo_daily(ticker, "2023-06-01", as_of, Path(data_dir) / "yahoo")
+            return fetch_yahoo_daily(ticker, "2023-06-01", end, Path(data_dir) / "yahoo")
         return load_prices(ticker, as_of, data_dir, allow_download)
     results, hashes, ranges = [], {}, {}
     spx = prices("SPX")
+    actual = str(spx.index[-1].date())
     if (datetime.strptime(as_of, "%Y-%m-%d").date() - spx.index[-1].date()).days > 4:
         raise ValueError("SPX 行情较请求截止日陈旧超过4日，停止扫描")
     for ticker in tickers:
         validate_ticker(ticker)
         try:
-            df = prices(ticker)
-            r = analyze(df, spx, ticker, as_of, with_chart=True).to_dict()
+            df = prices(ticker, actual if provider == "yahoo" else as_of)
+            r = analyze(df, spx, ticker, actual if provider == "yahoo" else as_of, with_chart=True).to_dict()
             if r["as_of"] != str(spx.index[-1].date()):
-                raise ValueError("个股与指数最新交易日不一致，不能用陈旧行情筛选")
+                raise ValueError(f"个股最新交易日 {r['as_of']} 与指数 {actual} 不一致；请求截止 {as_of}，不使用陈旧行情筛选")
             hashes[ticker] = hashlib.sha256(df.to_csv().encode()).hexdigest()
             ranges[ticker] = {"start": str(df.index[0].date()), "end": r["as_of"], "rows": len(df)}
             results.append({"ticker": ticker, "company": ticker, "sector": "待补充", "verdict": r["verdict"], "close": r["close"], "report": r,
@@ -355,7 +356,6 @@ def build_local_run(tickers, as_of, data_dir="data", allow_download=False, sourc
         except (ValueError, OSError, KeyError, RuntimeError) as e:
             results.append({"ticker": ticker, "company": ticker, "sector": "待补充", "verdict": "ERROR", "close": None, "report": None, "layers": layers_for(None), "report_available": False, "snapshot_available": False, "error": str(e)})
     hashes["SPX"] = hashlib.sha256(spx.to_csv().encode()).hexdigest()
-    actual = str(spx.index[-1].date())
     run = {"as_of": actual, "requested_as_of": as_of, "source": source, "status": "completed", "issue_url": None,
            "engine_revision": BASELINE_REVISION, "config_verified": True, "config": asdict(Config()), "imported_at": utc_now(),
            "expected_count": len(tickers), "universe": {"name": "指定股票池", "members": tickers},

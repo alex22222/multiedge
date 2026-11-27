@@ -48,6 +48,13 @@
         <div id="loading-state" class="loading-state" role="status"><span class="loading-dot"></span>正在读取研究数据…</div>
 
         <section id="view-overview" class="view" aria-label="研究总览">
+          <article class="panel scan-status-panel" id="scan-status-panel" aria-labelledby="scan-status-title">
+            <div class="panel-heading"><div><p class="eyebrow">DAILY SCAN STATUS</p><h2 id="scan-status-title">扫描运行状态</h2></div><span class="badge muted" id="scan-phase" role="status">正在核对</span></div>
+            <p class="scan-status-note" id="scan-reason">正在读取交易日历和实际任务回执。</p>
+            <dl class="scan-facts" id="scan-facts"></dl>
+            <div class="scan-attempt" id="scan-attempt"><strong id="scan-attempt-title">尚无扫描回执</strong><p id="scan-attempt-detail"></p><ul class="evidence-list" id="scan-errors"></ul></div>
+            <p class="scan-status-note">快照日期为美股纽约交易日，任务时间显示北京时间。下方保留所选历史快照；休市或等待扫描时不生成零结果。<span id="scan-checked-at"></span></p>
+          </article>
           <div class="snapshot-banner" id="snapshot-banner">
             <div class="snapshot-icon" aria-hidden="true">◈</div><div class="snapshot-copy"><strong id="snapshot-title">等待研究快照</strong><p id="snapshot-description">加载后会分别显示任务汇总与实际载入的明细范围。</p></div><span class="badge muted" id="snapshot-status">未载入</span>
           </div>

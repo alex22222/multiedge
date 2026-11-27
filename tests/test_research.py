@@ -57,6 +57,34 @@ def test_future_prices_do_not_leak_into_local_run():
     assert run["data_snapshot"]["ranges"]["GOOGL"]["end"] == "2025-06-30"
 
 
+def test_yahoo_uses_the_index_session_for_each_stock_on_nontrading_request(tmp_path, monkeypatch):
+    """A holiday request can have a null final stock bar despite a valid prior snapshot."""
+    stock = load_daily(DATA / "GOOGL_2023-06-01_2025-08-08.csv").loc[:"2025-08-01"]
+    index = load_daily(DATA / "SPX_2023-06-01_2025-08-08.csv").loc[:"2025-08-01"]
+    calls = []
+    def prices(ticker, start, end, cache_dir):
+        calls.append((ticker, end))
+        if ticker == "SPX":
+            return index.copy()
+        return stock.copy() if end == "2025-08-01" else stock.iloc[:-1].copy()
+    monkeypatch.setattr("multiedge.market.fetch_yahoo_daily", prices)
+    run = build_local_run(["SNDK"], "2025-08-02", tmp_path, provider="yahoo")
+    assert run["counts"]["ERROR"] == 0
+    assert calls == [("SPX", "2025-08-02"), ("SNDK", "2025-08-01")]
+    assert run["as_of"] == "2025-08-01" and run["requested_as_of"] == "2025-08-02"
+    assert run["data_snapshot"]["ranges"]["SNDK"]["end"] == run["as_of"]
+
+
+def test_genuinely_stale_stock_still_fails_with_both_dates(tmp_path, monkeypatch):
+    stock = load_daily(DATA / "GOOGL_2023-06-01_2025-08-08.csv").loc[:"2025-07-31"]
+    index = load_daily(DATA / "SPX_2023-06-01_2025-08-08.csv").loc[:"2025-08-01"]
+    monkeypatch.setattr("multiedge.market.fetch_yahoo_daily", lambda ticker, *args: index.copy() if ticker == "SPX" else stock.copy())
+    run = build_local_run(["SNDK"], "2025-08-01", tmp_path, provider="yahoo")
+    row = run["results"][0]
+    assert row["verdict"] == "ERROR" and row["report"] is None
+    assert "2025-07-31" in row["error"] and "2025-08-01" in row["error"]
+
+
 def test_distinct_provenance_has_distinct_run_identity(tmp_path):
     store = ResearchStore(tmp_path)
     a = build_local_run(["GOOGL"], "2025-08-01", DATA, source="验收")

@@ -203,7 +203,9 @@ function showView() {
 }
 
 function runOption(run) {
-  return `${run.as_of || '日期未提供'} · ${run.label || run.name || sourceLabel(run)}`;
+  const request = run.requested_as_of && run.requested_as_of !== run.as_of ? ` · 请求 ${run.requested_as_of}` : '';
+  const error = run.counts?.ERROR ? ` · ${run.counts.ERROR} 只行情错误` : '';
+  return `${run.as_of || '日期未提供'} · ${run.label || run.name || sourceLabel(run)}${request}${error}`;
 }
 
 function renderRunSelector() {
@@ -223,37 +225,68 @@ function addFact(list, label, value) {
   list.append(row);
 }
 
+function renderScanStatus() {
+  const scan = workspace.scan_status || {};
+  const labels = { market_closed: '美股休市', waiting_scan: '等待扫描', waiting_result: '等待扫描结果',
+    failed: '扫描失败', completed: '扫描已完成', overdue: '扫描逾期', calendar_unavailable: '交易日历待核验' };
+  $('scan-phase').textContent = labels[scan.phase] || '状态未核实';
+  $('scan-phase').className = `badge ${scan.phase === 'completed' ? 'mint' : scan.phase === 'market_closed' ? 'muted' : 'amber'}`;
+  $('scan-reason').textContent = scan.reason || '尚未取得扫描状态，请刷新核验。';
+  $('scan-facts').replaceChildren();
+  addFact($('scan-facts'), '当前美股日期 · 纽约', dateLabel(scan.market_date));
+  addFact($('scan-facts'), '下一次计划扫描 · 北京', scan.next_scan_at ? dateLabel(scan.next_scan_at, true) : '待核验');
+  addFact($('scan-facts'), '本交易日收盘 · 北京', scan.session?.close_at ? `${dateLabel(scan.session.close_at, true)}${scan.session.early_close ? ' · 提前收盘' : ''}` : '休市或日历未核实');
+  addFact($('scan-facts'), '最近完整成功 · 美股日期', scan.last_success ? dateLabel(scan.last_success.as_of) : '尚无完整成功记录');
+  const attempt = scan.last_attempt;
+  const status = attempt?.status;
+  $('scan-attempt').className = `scan-attempt${status === 'failed' ? ' is-failed' : ''}`;
+  $('scan-attempt-title').textContent = attempt ? `上次任务 · ${labels[status] || humanStatus(status)}` : '尚无扫描回执';
+  const day = attempt?.session_date || attempt?.result?.session_date || attempt?.result?.as_of;
+  const parts = attempt ? [`执行于 ${dateLabel(attempt.observed_at, true)} 北京时间`] : [];
+  if (day) parts.push(`请求美股日期 ${day}`);
+  if (attempt?.data_as_of && attempt.data_as_of !== day) parts.push(`实际行情仍截至 ${attempt.data_as_of}`);
+  if (attempt?.error || attempt?.result?.reason) parts.push(attempt.error || attempt.result.reason);
+  $('scan-attempt-detail').textContent = parts.join('；');
+  $('scan-errors').replaceChildren();
+  for (const error of attempt?.errors || []) $('scan-errors').append(node('li', '', `${error.ticker}：${error.error || '行情核验失败'}`));
+  $('scan-checked-at').textContent = scan.checked_at ? ` 状态核对：${dateLabel(scan.checked_at, true)} 北京时间。` : '';
+}
+
 function renderOverview() {
+  renderScanStatus();
   const run = activeRun;
   const rows = run?.results || [];
   const loaded = run?.result_count ?? rows.length;
   const expected = run?.expected_count;
   const partial = numeric(expected) && Number(loaded) < Number(expected);
   const counts = run?.claimed_counts || run?.counts || {};
+  const errors = Number(run?.counts?.ERROR || 0);
   $('metric-loaded').textContent = run ? fmt(loaded, 0) : '—';
-  $('metric-loaded-note').textContent = numeric(expected) ? `任务股票池 ${fmt(expected, 0)} 只 · 已载入 ${fmt(loaded, 0)} 只` : '按实际载入明细统计';
+  $('metric-loaded-note').textContent = numeric(expected) ? `任务股票池 ${fmt(expected, 0)} 只 · 已载入 ${fmt(loaded, 0)} 只${errors ? ` · 其中 ${errors} 只行情错误` : ''}` : '按实际载入明细统计';
   for (const kind of ['BUY', 'WATCH', 'NO']) {
     $(`metric-${kind.toLowerCase()}`).textContent = fmt(counts[kind] ?? counts[kind.toLowerCase()], 0);
     $(`metric-${kind.toLowerCase()}-label`).textContent = `${kind} · ${run?.claimed_counts ? '任务汇总' : '实际明细'}`;
   }
   $('nav-candidate-count').textContent = run ? fmt(rows.length, 0) : '—';
   $('snapshot-title').textContent = run ? `${sourceLabel(run)} · ${dateLabel(run.as_of)} 收盘快照` : '尚无研究快照';
-  $('snapshot-description').textContent = partial
+  $('snapshot-description').textContent = errors ? `${errors} 只行情异常，当前快照未完整成功；异常标的不参与筛选，具体原因见候选池与上方任务回执。` : partial
     ? `任务汇总覆盖 ${fmt(expected, 0)} 只，目前载入 ${fmt(loaded, 0)} 只明细。全池明细与独立复跑仍需补齐。`
     : (run?.description || '任务来源、独立复跑与 Paper 结果分别留证；完成状态以验证记录为准。');
-  $('snapshot-status').textContent = partial ? '部分明细' : humanStatus(run?.status || 'pending');
-  $('snapshot-status').className = `badge ${partial || run?.status === 'in_review' ? 'amber' : 'muted'}`;
-  const coverage = numeric(expected) && Number(expected) > 0 ? Math.min(100, Number(loaded) / Number(expected) * 100) : null;
+  const snapshotStatus = errors ? '扫描含行情错误' : partial ? '部分明细' : humanStatus(run?.status || 'pending');
+  $('snapshot-status').textContent = snapshotStatus;
+  $('snapshot-status').className = `badge ${errors || partial || run?.status === 'in_review' ? 'amber' : 'muted'}`;
+  const valid = Math.max(0, Number(loaded) - errors);
+  const coverage = numeric(expected) && Number(expected) > 0 ? Math.min(100, valid / Number(expected) * 100) : null;
   $('coverage-number').textContent = coverage === null ? '—' : `${fmt(coverage, 1)}%`;
   $('coverage-progress').setAttribute('aria-valuenow', coverage === null ? '0' : String(coverage));
   $('coverage-progress').firstElementChild.style.width = `${coverage || 0}%`;
-  $('coverage-note').textContent = coverage === null ? '尚未提供完整股票池规模。' : `${fmt(loaded, 0)} / ${fmt(expected, 0)} 只明细已载入。这里表示明细覆盖率，不表示策略通过率。`;
+  $('coverage-note').textContent = coverage === null ? '尚未提供完整股票池规模。' : errors ? `${fmt(valid, 0)} / ${fmt(expected, 0)} 只有效明细；${errors} 只行情错误不计入有效覆盖率，不等于没有BUY信号。` : `${fmt(loaded, 0)} / ${fmt(expected, 0)} 只明细已载入。这里表示明细覆盖率，不表示策略通过率。`;
   $('source-facts').replaceChildren();
   addFact($('source-facts'), '分析截止日', dateLabel(run?.as_of));
   addFact($('source-facts'), '来源', sourceLabel(run));
   addFact($('source-facts'), '行情来源', run?.data_snapshot?.provider || '待核验');
   addFact($('source-facts'), '价格口径', run?.data_snapshot?.price_basis || '待核验');
-  addFact($('source-facts'), '快照状态', humanStatus(run?.status));
+  addFact($('source-facts'), '快照状态', snapshotStatus);
   addFact($('source-facts'), '载入时间 · 北京', dateLabel(run?.imported_at, true));
   const issue = safeURL(run?.issue_url);
   $('issue-link').href = issue || '#validation';

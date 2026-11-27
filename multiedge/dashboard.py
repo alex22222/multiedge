@@ -121,17 +121,29 @@ class ResearchService:
 
     def state(self):
         from .structure_v2 import ENTRY_POLICY, POLICY as structure_policy
+        from .scan_status import scan_overview
         runs = self.store.runs()
-        summary_keys = ("run_id", "as_of", "source", "status", "counts", "claimed_counts", "expected_count", "result_count", "coverage", "issue_url", "imported_at")
+        summary_keys = ("run_id", "as_of", "requested_as_of", "source", "status", "counts", "claimed_counts", "expected_count", "result_count", "coverage", "issue_url", "imported_at")
         validation_file = self.store.root / "validation.json"
         validation = json.loads(validation_file.read_text()) if validation_file.exists() else {"status": "pending", "notes": ["测试状态尚未生成，请查看部署验证记录。"]}
         job_file = self.store.root / "last-job.json"
+        scan_file = self.store.root / "last-scan.json"
         monitor_file = self.store.root / "last-paper-monitor.json"
+        last_job = json.loads(job_file.read_text()) if job_file.exists() else None
+        last_scan = json.loads(scan_file.read_text()) if scan_file.exists() else last_job
+        scan = scan_overview(runs, last_scan, datetime.fromisoformat(utc_now()))
+        attempt = scan["last_attempt"]
+        if attempt and attempt.get("status") == "failed" and not attempt.get("errors"):
+            source = next((r for r in runs if r["run_id"] == attempt.get("run_id") or r["run_id"] in attempt.get("error", "")), None)
+            if source:
+                attempt["session_date"] = source.get("requested_as_of") or source["as_of"]
+                attempt["data_as_of"] = source["as_of"]
+                attempt["errors"] = [{"ticker": r["ticker"], "error": r.get("error")} for r in self.store.get_run(source["run_id"])["results"] if r["verdict"] == "ERROR"]
         return {"runs": [{k: r.get(k) for k in summary_keys} for r in runs],
                 "active_run": self.store.get_run(runs[0]["run_id"]) if runs else None,
                 "profiles": self.store.profiles(), "paper_accounts": [self._paper_view(account) for account in self.store.papers()],
                 "validation": validation,
-                "last_job": json.loads(job_file.read_text()) if job_file.exists() else None,
+                "last_job": last_job, "scan_status": scan,
                 "paper_automation": {"execution_model": "intraday_5m", "interval_seconds": 300,
                                      "exit_mode": "structural", "strategy_version": STRUCTURAL_V2,
                                      "basis": "BUY先入候选；确认回踩收复、结构止损与成本后至少3R，才允许未来行情成交",

@@ -2,10 +2,40 @@
 import argparse
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 
 from .dashboard import STRUCTURAL_V2, ResearchService, latest_complete_date
 from .research import ResearchStore, attach_sector_context, build_local_run, build_multica_run, clean, digest, utc_now
+from .scan_status import NY, session_info
+
+
+class DailyScanError(RuntimeError):
+    def __init__(self, run):
+        super().__init__(f"扫描包含 {run['counts']['ERROR']} 个失败标的，见快照 {run['run_id']}")
+        self.details = {"run_id": run["run_id"], "session_date": run.get("requested_as_of") or run["as_of"],
+                        "errors": [{"ticker": r["ticker"], "error": r.get("error")} for r in run["results"] if r["verdict"] == "ERROR"]}
+
+
+def _write_json(path, value):
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(clean(value), ensure_ascii=False, allow_nan=False))
+    os.replace(temporary, path)
+
+
+def _save_receipt(state_dir, receipt):
+    root = Path(state_dir)
+    if receipt["command"] == "monitor":
+        _write_json(root / "last-paper-monitor.json", receipt)
+        return
+    scan_file, job_file = root / "last-scan.json", root / "last-job.json"
+    if receipt["command"] == "daily":
+        _write_json(scan_file, receipt)
+    elif not scan_file.exists() and job_file.exists():
+        previous = json.loads(job_file.read_text())
+        if previous.get("command") == "daily":
+            _write_json(scan_file, previous)
+    _write_json(job_file, receipt)
 
 
 def seed(data_dir, state_dir):
@@ -23,6 +53,17 @@ def seed(data_dir, state_dir):
 
 
 def daily(data_dir, state_dir, universe_path=None, provider="yahoo"):
+    if provider == "yahoo":
+        now = datetime.fromisoformat(utc_now()).astimezone(NY)
+        session = session_info(now.date())
+        if not session["is_session"]:
+            return {"status": "market_closed", "session_date": session["market_date"], "reason": session["reason"]}
+        if (now.hour, now.minute) < (16, 30):
+            return {"status": "waiting_scan", "session_date": session["market_date"],
+                    "reason": "等待纽约16:30日线校验截止，日任务计划18:30执行"}
+        as_of = session["market_date"]
+    else:
+        as_of = latest_complete_date()
     service = ResearchService(data_dir, state_dir)
     store = service.store
     if universe_path:
@@ -34,9 +75,10 @@ def daily(data_dir, state_dir, universe_path=None, provider="yahoo"):
             raise ValueError("没有冻结股票池，请先导入任务产物或指定 --universe")
         members = snapshots[0]["universe"]["members"]
     tickers = [m[0] if isinstance(m, list) else m for m in members]
-    as_of = latest_complete_date()
     # 网络或数据错误向调度器报告失败，不将空结果伪装成成功。
     run = build_local_run(tickers, as_of, data_dir, allow_download=True, source="服务器日线扫描 · 冻结规则", provider=provider)
+    if provider == "yahoo" and run["as_of"] != as_of:
+        raise ValueError(f"指数最新交易日 {run['as_of']} 未到本次应扫描交易日 {as_of}，暂停扫描与Paper更新")
     names = {m[0]: m for m in members if isinstance(m, list) and len(m) == 3}
     for row in run["results"]:
         if row["ticker"] in names:
@@ -47,7 +89,7 @@ def daily(data_dir, state_dir, universe_path=None, provider="yahoo"):
     run["run_id"] = "daily-" + digest({k: v for k, v in run.items() if k not in ("run_id", "imported_at")})[:16]
     run = store.save_run(run)
     if run["counts"]["ERROR"]:
-        raise RuntimeError(f"扫描包含 {run['counts']['ERROR']} 个失败标的，见快照 {run['run_id']}")
+        raise DailyScanError(run)
     account = service.paper(run["run_id"], mode="forward", exit_mode="structural", strategy_version=STRUCTURAL_V2)
     automatic_id = account["account_id"]
     for account in store.papers():
@@ -99,19 +141,15 @@ def main():
         else:
             result = ResearchService(args.data_dir, args.state_dir).state()
         if args.command != "status":
-            path = Path(args.state_dir) / ("last-paper-monitor.json" if args.command == "monitor" else "last-job.json")
-            temp = path.with_suffix(".tmp")
             receipt = ({**result, "command": args.command, "observed_at": utc_now()} if args.command == "monitor"
-                       else {"status": "completed", "command": args.command, "observed_at": utc_now(), "result": result})
-            temp.write_text(json.dumps(clean(receipt), ensure_ascii=False, allow_nan=False))
-            os.replace(temp, path)
+                       else {"status": result.get("status", "completed"), "command": args.command, "observed_at": utc_now(), "result": result})
+            _save_receipt(args.state_dir, receipt)
         print(json.dumps(clean(result), ensure_ascii=False, allow_nan=False))
     except (ValueError, RuntimeError, OSError) as error:
         failure = {"status": "failed", "command": args.command, "observed_at": utc_now(), "error": str(error)}
-        path = Path(args.state_dir) / ("last-paper-monitor.json" if args.command == "monitor" else "last-job.json")
-        temp = path.with_suffix(".tmp")
-        temp.write_text(json.dumps(failure, ensure_ascii=False))
-        os.replace(temp, path)
+        if isinstance(error, DailyScanError):
+            failure.update(error.details)
+        _save_receipt(args.state_dir, failure)
         print(json.dumps(failure, ensure_ascii=False))
         raise SystemExit(1)
 
