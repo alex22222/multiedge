@@ -1,5 +1,18 @@
 'use strict';
 
+const themeButton = document.getElementById('theme-button');
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  themeButton.textContent = theme === 'dark' ? '明亮模式' : '深色模式';
+}
+const savedTheme = document.cookie.match(/(?:^|;\s*)hq-theme=(dark|light)(?:;|$)/);
+applyTheme(savedTheme ? savedTheme[1] : 'light');
+themeButton.addEventListener('click', () => {
+  const theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  document.cookie = `hq-theme=${theme}; Path=/; Max-Age=31536000; SameSite=Lax`;
+  applyTheme(theme);
+});
+
 const $ = (id) => document.getElementById(id);
 const numberFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
 const moneyFormat = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 });
