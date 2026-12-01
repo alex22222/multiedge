@@ -29,6 +29,10 @@ SYMBOL = re.compile(r"^[A-Z][A-Z0-9.\-]{0,11}$")
 HASH = re.compile(r"^[0-9a-f]{64}$")
 
 
+class YahooOHLCVError(ValueError):
+    """A fresh provider response has an invalid price range or volume."""
+
+
 def _sha(payload):
     return hashlib.sha256(payload).hexdigest()
 
@@ -135,7 +139,8 @@ def _parse(payload, provider_symbol, start, end):
         o, h, low, close = [_finite(value, field, positive=True) for value, field in zip(values[:4], columns[:4])]
         volume = _finite(values[4], "volume")
         if volume < 0 or not volume.is_integer() or h < max(o, close) or low > min(o, close):
-            raise ValueError("Yahoo invalid OHLCV price range or volume")
+            raise YahooOHLCVError(f"Yahoo invalid OHLCV price range or volume at {day}: "
+                                  f"open={o}, high={h}, low={low}, close={close}, volume={volume}")
         rows.append({"Date": day, "Open": o, "High": h, "Low": low, "Close": close, "Volume": int(volume)})
     if not rows:
         raise ValueError("Yahoo returned no valid OHLCV rows in requested range")
@@ -180,6 +185,15 @@ def _read_cache(csv_path, meta_path, cache_dir, ticker, provider_symbol, start, 
         raw = (cache_dir / "raw" / f"{meta['raw_sha256']}.json").read_bytes()
         if _sha(raw) != meta["raw_sha256"] or _sha(csv_path.read_bytes()) != meta["csv_sha256"]:
             raise ValueError("content hash mismatch")
+        rejected_attempts = meta.get("rejected_attempts", [])
+        if not isinstance(rejected_attempts, list):
+            raise ValueError("invalid rejected-response metadata")
+        for rejected in rejected_attempts:
+            sha = rejected.get("raw_sha256") if isinstance(rejected, dict) else None
+            if not isinstance(sha, str) or not HASH.fullmatch(sha):
+                raise ValueError("invalid rejected-response hash")
+            if _sha((cache_dir / "raw" / f"{sha}.json").read_bytes()) != sha:
+                raise ValueError("rejected-response content hash mismatch")
         frame, details = _parse(raw, provider_symbol, start, end)
         if _sha(_csv(frame)) != meta["csv_sha256"] or any(meta.get(key) != value for key, value in details.items()):
             raise ValueError("CSV/range/events do not match immutable source")
@@ -223,22 +237,38 @@ than silently refetched. Exchange dates, not UTC timestamp dates, bound bars.
         period2 = int(datetime.combine(finish + timedelta(days=1), time(), timezone.utc).timestamp())
         query = urllib.parse.urlencode({"period1": period1, "period2": period2, "interval": "1d", "events": "div,splits"})
         url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(provider_symbol, safe='')}?{query}"
-        request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"})
-        with urllib.request.urlopen(request, timeout=30) as response:
-            raw = response.read()
-        frame, details = _parse(raw, provider_symbol, start, end)
+        rejected = []
+        for attempt in range(2):
+            request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json", "Cache-Control": "no-cache"})
+            with urllib.request.urlopen(request, timeout=30) as response:
+                raw = response.read()
+            retrieved = datetime.now(timezone.utc)
+            raw_hash = _sha(raw)
+            raw_path = cache_dir / "raw" / f"{raw_hash}.json"
+            if raw_path.exists():
+                if _sha(raw_path.read_bytes()) != raw_hash:
+                    raise ValueError("Yahoo immutable raw cache content hash mismatch")
+            else:
+                _atomic(raw_path, raw)
+            try:
+                frame, details = _parse(raw, provider_symbol, start, end)
+                break
+            except (ValueError, RuntimeError) as error:
+                failure = {"ticker": ticker, "request_start": start, "request_end": end,
+                           "retrieved_at": retrieved.isoformat(), "raw_sha256": raw_hash,
+                           "raw_artifact": f"raw/{raw_hash}.json", "attempt": attempt + 1, "error": str(error)}
+                rejected.append(failure)
+                name = f"{ticker}_{start}_{end}_{retrieved.strftime('%Y%m%dT%H%M%S%fZ')}_{attempt + 1}.json"
+                _atomic(cache_dir / "rejected" / name, json.dumps(failure, ensure_ascii=False, allow_nan=False).encode())
+                if not isinstance(error, YahooOHLCVError) or attempt == 1:
+                    raise
         csv_bytes = _csv(frame)
-        raw_hash = _sha(raw)
-        raw_path = cache_dir / "raw" / f"{raw_hash}.json"
-        if raw_path.exists():
-            if _sha(raw_path.read_bytes()) != raw_hash:
-                raise ValueError("Yahoo immutable raw cache content hash mismatch")
-        else:
-            _atomic(raw_path, raw)
         meta = {"schema_version": 1, "provider": PROVIDER, "price_basis": PRICE_BASIS,
                 "ticker": ticker, "provider_symbol": provider_symbol, "request_start": start, "request_end": end,
-                "retrieved_at": datetime.now(timezone.utc).isoformat(), "raw_sha256": raw_hash,
+                "retrieved_at": retrieved.isoformat(), "raw_sha256": raw_hash,
                 "csv_sha256": _sha(csv_bytes), "raw_artifact": f"raw/{raw_hash}.json", **details}
+        if rejected:
+            meta["rejected_attempts"] = rejected
         _atomic(csv_path, csv_bytes)
         _atomic(meta_path, json.dumps(meta, ensure_ascii=False, sort_keys=True, allow_nan=False).encode("utf-8"))
         frame.attrs = {**meta, "source_path": str(csv_path)}

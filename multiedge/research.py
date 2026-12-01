@@ -337,8 +337,10 @@ def build_local_run(tickers, as_of, data_dir="data", allow_download=False, sourc
             from .market import fetch_yahoo_daily
             return fetch_yahoo_daily(ticker, "2023-06-01", end, Path(data_dir) / "yahoo")
         return load_prices(ticker, as_of, data_dir, allow_download)
-    results, hashes, ranges = [], {}, {}
+    results, hashes, ranges, recovered = [], {}, {}, {}
     spx = prices("SPX")
+    if spx.attrs.get("rejected_attempts"):
+        recovered["SPX"] = spx.attrs["rejected_attempts"]
     actual = str(spx.index[-1].date())
     if (datetime.strptime(as_of, "%Y-%m-%d").date() - spx.index[-1].date()).days > 4:
         raise ValueError("SPX 行情较请求截止日陈旧超过4日，停止扫描")
@@ -350,6 +352,8 @@ def build_local_run(tickers, as_of, data_dir="data", allow_download=False, sourc
             if r["as_of"] != str(spx.index[-1].date()):
                 raise ValueError(f"个股最新交易日 {r['as_of']} 与指数 {actual} 不一致；请求截止 {as_of}，不使用陈旧行情筛选")
             hashes[ticker] = hashlib.sha256(df.to_csv().encode()).hexdigest()
+            if df.attrs.get("rejected_attempts"):
+                recovered[ticker] = df.attrs["rejected_attempts"]
             ranges[ticker] = {"start": str(df.index[0].date()), "end": r["as_of"], "rows": len(df)}
             results.append({"ticker": ticker, "company": ticker, "sector": "待补充", "verdict": r["verdict"], "close": r["close"], "report": r,
                             "layers": layers_for(r), "report_available": True, "snapshot_available": True, "source_hash": hashes[ticker], "error": None})
@@ -363,6 +367,8 @@ def build_local_run(tickers, as_of, data_dir="data", allow_download=False, sourc
                              "price_basis": "Yahoo chart OHLC Close；未使用 Adj Close，企业行动需另核验" if provider == "yahoo" else "unadjusted",
                              "hashes": hashes, "ranges": ranges, "price_files_available": True},
            "notes": ["历史回看复跑，不代表前向 Paper 记录。", "价格未复权，不含分红/拆股总回报会计。"], "results": results}
+    if recovered:
+        run["data_snapshot"]["recovered_quotes"] = recovered
     run = finish_run(run)
     run["run_id"] = f"local-{actual}-{digest({k: v for k, v in run.items() if k != 'imported_at'})[:12]}"
     return run

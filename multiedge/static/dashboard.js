@@ -228,7 +228,7 @@ function addFact(list, label, value) {
 function renderScanStatus() {
   const scan = workspace.scan_status || {};
   const labels = { market_closed: '美股休市', waiting_scan: '等待扫描', waiting_result: '等待扫描结果',
-    failed: '扫描失败', completed: '扫描已完成', overdue: '扫描逾期', calendar_unavailable: '交易日历待核验' };
+    failed: '扫描失败', partial: '部分完成 · 异常已隔离', completed: '扫描已完成', overdue: '扫描逾期', calendar_unavailable: '交易日历待核验' };
   $('scan-phase').textContent = labels[scan.phase] || '状态未核实';
   $('scan-phase').className = `badge ${scan.phase === 'completed' ? 'mint' : scan.phase === 'market_closed' ? 'muted' : 'amber'}`;
   $('scan-reason').textContent = scan.reason || '尚未取得扫描状态，请刷新核验。';
@@ -236,10 +236,10 @@ function renderScanStatus() {
   addFact($('scan-facts'), '当前美股日期 · 纽约', dateLabel(scan.market_date));
   addFact($('scan-facts'), '下一次计划扫描 · 北京', scan.next_scan_at ? dateLabel(scan.next_scan_at, true) : '待核验');
   addFact($('scan-facts'), '本交易日收盘 · 北京', scan.session?.close_at ? `${dateLabel(scan.session.close_at, true)}${scan.session.early_close ? ' · 提前收盘' : ''}` : '休市或日历未核实');
-  addFact($('scan-facts'), '最近完整成功 · 美股日期', scan.last_success ? dateLabel(scan.last_success.as_of) : '尚无完整成功记录');
+  addFact($('scan-facts'), '最近完整行情快照 · 美股日期', scan.last_success ? dateLabel(scan.last_success.as_of) : '尚无完整行情快照');
   const attempt = scan.last_attempt;
   const status = attempt?.status;
-  $('scan-attempt').className = `scan-attempt${status === 'failed' ? ' is-failed' : ''}`;
+  $('scan-attempt').className = `scan-attempt${['failed', 'partial'].includes(status) ? ' is-failed' : ''}`;
   $('scan-attempt-title').textContent = attempt ? `上次任务 · ${labels[status] || humanStatus(status)}` : '尚无扫描回执';
   const day = attempt?.session_date || attempt?.result?.session_date || attempt?.result?.as_of;
   const parts = attempt ? [`执行于 ${dateLabel(attempt.observed_at, true)} 北京时间`] : [];
@@ -249,6 +249,9 @@ function renderScanStatus() {
   $('scan-attempt-detail').textContent = parts.join('；');
   $('scan-errors').replaceChildren();
   for (const error of attempt?.errors || []) $('scan-errors').append(node('li', '', `${error.ticker}：${error.error || '行情核验失败'}`));
+  for (const [account, error] of Object.entries(attempt?.paper_errors || {})) $('scan-errors').append(node('li', '', `Paper 账户 ${account} 暂停：${error}`));
+  for (const [account, error] of Object.entries(attempt?.monitor_errors || {})) $('scan-errors').append(node('li', '', `盘中检查 ${account}：${error}`));
+  if (attempt?.recovered_quotes?.length) $('scan-errors').append(node('li', '', `${attempt.recovered_quotes.join('、')}：首次行情异常，自动重取后通过严格校验；原响应已留档。`));
   $('scan-checked-at').textContent = scan.checked_at ? ` 状态核对：${dateLabel(scan.checked_at, true)} 北京时间。` : '';
 }
 

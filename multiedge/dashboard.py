@@ -133,12 +133,12 @@ class ResearchService:
         last_scan = json.loads(scan_file.read_text()) if scan_file.exists() else last_job
         scan = scan_overview(runs, last_scan, datetime.fromisoformat(utc_now()))
         attempt = scan["last_attempt"]
-        if attempt and attempt.get("status") == "failed" and not attempt.get("errors"):
+        if attempt and attempt.get("status") in ("failed", "partial") and not attempt.get("errors"):
             source = next((r for r in runs if r["run_id"] == attempt.get("run_id") or r["run_id"] in attempt.get("error", "")), None)
             if source:
                 attempt["session_date"] = source.get("requested_as_of") or source["as_of"]
                 attempt["data_as_of"] = source["as_of"]
-                attempt["errors"] = [{"ticker": r["ticker"], "error": r.get("error")} for r in self.store.get_run(source["run_id"])["results"] if r["verdict"] == "ERROR"]
+                attempt["errors"] = [{"ticker": r["ticker"], "error": r.get("error")} for r in self.store.get_run(source["run_id"])["results"] if r["verdict"] in ("ERROR", "MISSING")]
         return {"runs": [{k: r.get(k) for k in summary_keys} for r in runs],
                 "active_run": self.store.get_run(runs[0]["run_id"]) if runs else None,
                 "profiles": self.store.profiles(), "paper_accounts": [self._paper_view(account) for account in self.store.papers()],
@@ -484,6 +484,12 @@ class ResearchService:
                                "last_checked_at": (old or {}).get("last_checked_at"), "monitor": (old or {}).get("monitor", {"status": "not_run"})})
                 return self.store.save_paper(result)
             tickers = selected | {p["ticker"] for p in (old or {}).get("positions", [])} | {o["ticker"] for o in (old or {}).get("orders", []) if o["status"] == "pending"}
+            if mode == "forward" and old:
+                known = {p["ticker"] for p in old.get("positions", [])} | {o["ticker"] for o in old.get("orders", []) if o["status"] == "pending"}
+                failed = {r["ticker"] for r in run["results"] if r["verdict"] in ("ERROR", "MISSING")}
+                blocked = sorted(known & failed)
+                if blocked:
+                    raise ValueError(f"{', '.join(blocked)} 原持仓或待成交标的行情未通过本轮校验，暂停本账户推进，保留未处理交易日")
             frames = cached_frames(tickers, self._data_dir(run))
             if mode == "replay" and selected and (not selected <= set(frames) or "SPX" not in frames):
                 raise ValueError("历史回放需要真实个股与SPX行情快照；当前附件不足，不会根据JSON结果虚构成交。")

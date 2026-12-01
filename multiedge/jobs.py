@@ -12,9 +12,10 @@ from .scan_status import NY, session_info
 
 class DailyScanError(RuntimeError):
     def __init__(self, run):
-        super().__init__(f"扫描包含 {run['counts']['ERROR']} 个失败标的，见快照 {run['run_id']}")
+        errors = [{"ticker": r["ticker"], "error": r.get("error")} for r in run["results"] if r["verdict"] in ("ERROR", "MISSING")]
+        super().__init__(f"扫描包含 {len(errors)} 个失败标的，见快照 {run['run_id']}")
         self.details = {"run_id": run["run_id"], "session_date": run.get("requested_as_of") or run["as_of"],
-                        "errors": [{"ticker": r["ticker"], "error": r.get("error")} for r in run["results"] if r["verdict"] == "ERROR"]}
+                        "errors": errors}
 
 
 def _write_json(path, value):
@@ -86,14 +87,22 @@ def daily(data_dir, state_dir, universe_path=None, provider="yahoo"):
     if names:
         run["universe"] = {"name": "S&P 100 冻结名单", "members": members}
     attach_sector_context(run)
+    errors = [{"ticker": r["ticker"], "error": r.get("error")} for r in run["results"] if r["verdict"] in ("ERROR", "MISSING")]
+    if errors:
+        run["status"] = "partial"
     run["run_id"] = "daily-" + digest({k: v for k, v in run.items() if k not in ("run_id", "imported_at")})[:16]
     run = store.save_run(run)
-    if run["counts"]["ERROR"]:
-        raise DailyScanError(run)
-    account = service.paper(run["run_id"], mode="forward", exit_mode="structural", strategy_version=STRUCTURAL_V2)
-    automatic_id = account["account_id"]
+    valid = sum(run["counts"].get(kind, 0) for kind in ("BUY", "WATCH", "NO"))
+    paper_errors = {}
+    automatic_id = None
+    if valid:
+        try:
+            account = service.paper(run["run_id"], mode="forward", exit_mode="structural", strategy_version=STRUCTURAL_V2)
+            automatic_id = account["account_id"]
+        except (ValueError, RuntimeError, OSError) as error:
+            paper_errors["默认v2"] = str(error)
     for account in store.papers():
-        if (account["mode"] == "forward" and account["account_id"] != automatic_id and not account.get("automation_disabled")
+        if (valid and account["mode"] == "forward" and account["account_id"] != automatic_id and not account.get("automation_disabled")
                 and account.get("provider_id") == run["data_snapshot"]["provider_id"]
                 and account.get("engine_revision") == run.get("engine_revision")):
             # Legacy automatic structural accounts finish their already saved
@@ -106,13 +115,25 @@ def daily(data_dir, state_dir, universe_path=None, provider="yahoo"):
                                     and account.get("exit_mode", "structural") == "structural"
                                     and all(cfg.get(key) == value for key, value in
                                             (("initial_cash", 100000), ("risk_fraction", .0035), ("fee_bps", 5), ("slippage_bps", 5))))
-            service.paper(run["run_id"], **cfg, enroll_new=not legacy_default_daily)
-    monitor = service.monitor_paper(reconcile=True)
+            try:
+                service.paper(run["run_id"], **cfg, enroll_new=not legacy_default_daily)
+            except (ValueError, RuntimeError, OSError) as error:
+                paper_errors[account["account_id"]] = str(error)
+    try:
+        monitor = service.monitor_paper(reconcile=True)
+    except (ValueError, RuntimeError, OSError) as error:
+        monitor = {"status": "failed", "errors": {"monitor": str(error)}}
     path = Path(state_dir) / "last-paper-monitor.json"
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(clean(monitor), ensure_ascii=False, allow_nan=False))
     os.replace(temporary, path)
-    return {"run_id": run["run_id"], "as_of": run["as_of"], "counts": run["counts"]}
+    if not valid:
+        raise DailyScanError(run)
+    return {"run_id": run["run_id"], "as_of": run["as_of"], "session_date": as_of, "counts": run["counts"],
+            "status": "partial" if errors or paper_errors or monitor["status"] in ("partial", "failed") else "completed",
+            "errors": errors, "paper_errors": paper_errors, "monitor_status": monitor["status"],
+            "monitor_errors": monitor.get("errors", {}),
+            "recovered_quotes": list(run.get("data_snapshot", {}).get("recovered_quotes", {}))}
 
 
 def main():
@@ -143,6 +164,8 @@ def main():
         if args.command != "status":
             receipt = ({**result, "command": args.command, "observed_at": utc_now()} if args.command == "monitor"
                        else {"status": result.get("status", "completed"), "command": args.command, "observed_at": utc_now(), "result": result})
+            if args.command == "daily":
+                receipt.update({k: result[k] for k in ("run_id", "session_date", "errors", "paper_errors", "monitor_errors", "recovered_quotes") if k in result})
             _save_receipt(args.state_dir, receipt)
         print(json.dumps(clean(result), ensure_ascii=False, allow_nan=False))
     except (ValueError, RuntimeError, OSError) as error:

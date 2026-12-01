@@ -38,7 +38,10 @@ def scan_overview(runs, last_job, now):
     latest = scans[0] if scans else None
     attempt = last_job if last_job and last_job.get("command") == "daily" else None
     if attempt is None and latest:
-        attempt = {"command": "daily", "status": "failed" if latest["counts"].get("ERROR") else "completed",
+        has_errors = latest["counts"].get("ERROR") or latest["counts"].get("MISSING")
+        has_valid = any(latest["counts"].get(kind) for kind in ("BUY", "WATCH", "NO"))
+        status = "partial" if latest.get("status") == "partial" and has_valid else "failed" if has_errors else "completed"
+        attempt = {"command": "daily", "status": status,
                    "observed_at": latest.get("imported_at"), "run_id": latest["run_id"],
                    "session_date": latest.get("requested_as_of") or latest["as_of"], "derived_from_snapshot": True}
     result = {"checked_at": now.astimezone(timezone.utc).isoformat(), "market_date": now.date().isoformat(),
@@ -63,6 +66,8 @@ def scan_overview(runs, last_job, now):
         phase, reason = "market_closed", session["reason"]
     elif attempted_today and attempt["status"] == "failed":
         phase, reason = "failed", attempt.get("error") or "扫描包含行情异常，未完整成功"
+    elif attempted_today and attempt["status"] == "partial":
+        phase, reason = "partial", "部分完成：异常标的或账户已隔离；其余合法标的继续处理，具体原因见任务回执"
     elif successful and successful[0]["as_of"] == session["market_date"]:
         phase, reason = "completed", "本交易日扫描已完整完成"
     elif now < datetime.fromisoformat(session["scan_at"]):

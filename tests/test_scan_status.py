@@ -83,3 +83,18 @@ def test_workspace_exposes_durable_failed_scan_without_rewriting_records(tmp_pat
     assert state["last_attempt"]["errors"][0]["ticker"] == "SNDK"
     assert state["last_success"] is None
     assert service.store.get_run(run["run_id"]) == before
+
+
+def test_partial_receipt_is_visible_as_partial_with_no_false_full_success():
+    from multiedge.scan_status import scan_overview
+    now = moment("2026-11-30T18:32:00-05:00")
+    run = {**snapshot("2026-11-30", errors=1), "status": "partial"}
+    job = {"command": "daily", "status": "partial", "observed_at": now.isoformat(),
+           "run_id": run["run_id"], "errors": [{"ticker": "UBER", "error": "invalid range"}]}
+    state = scan_overview([run], job, now)
+    assert state["phase"] == "partial" and state["last_success"] is None
+    assert "隔离" in state["reason"]
+    fallback = scan_overview([run], None, now)
+    assert fallback["last_attempt"]["status"] == "partial" and fallback["phase"] == "partial"
+    legacy = {**run, "status": "completed"}
+    assert scan_overview([legacy], None, now)["phase"] == "failed"
