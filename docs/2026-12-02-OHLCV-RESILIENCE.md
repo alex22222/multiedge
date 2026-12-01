@@ -24,6 +24,12 @@ Playwright 验证合成的部分完成/重取恢复/账户暂停明细、桌面�
 
 ## 部署边界
 
-仅部署 173.199.122.23 的 Multi-Edge，保留同机其他服务和现有 HQ Capital 主题。部署前 SQLite 一致性备份：`/var/lib/multiedge/archives/ohlcv-resilience/before-20261201T164402Z.sqlite3`，含全部 27 条记录、6 个 Paper 账户。部署和生产核验结果在验收后补充。
+仅部署 173.199.122.23 的 Multi-Edge，保留同机其他服务和现有 HQ Capital 主题。部署前 SQLite 一致性备份：`/var/lib/multiedge/archives/ohlcv-resilience/before-20261201T164402Z.sqlite3`，含全部 27 条记录、6 个 Paper 账户。
+
+代码 `c3d0053381f69a08eeab9ad6e92069ab6d16694f` 已部署为 `/opt/multiedge/releases/20261201T164612Z-c3d0053`，服务器 384 项通过。启动期间端口探测短暂等待后健康检查通过，应用 `NRestarts=0`，内存约 47MiB / 180MiB 限额，两个 timer 均 enabled/active。共享登录未登录仍返回 303，认证服务仍返回 401，应用内部健康 200。旧主题 HTML/CSS 与前一发布字节相同。
+
+部署后逐字段核对全部 27 条记录：5 个前向账户 payload 完全不变，1 个回放账户仅 `updated_at` 变化，全部旧成交、嵌套平仓和非 Paper 记录相同。原 11/30 失败回执字节未改；真实生产页面显示等待北京时间 2026-12-02 07:30，保留 UBER/V 旧错误，并验证 3 笔前向历史、1 笔独立回放、原账户 4 条每日盈亏及 390px 布局/控制台。
+
+验收：`archives/ohlcv-resilience/acceptance-20261201T164612Z.json`，离线扫描说明：`archives/ohlcv-resilience/offline-scan-verification.json`。`validation.json` 已更新 384 项与本轮边界，原历史验收另行保留。部署时没有触发新一轮生产扫描或 Paper 补单；下一次真实定时扫描的结果尚未发生，不作成功声明。
 
 外部源仍可能持续返回坏行情；本轮保证严格拒绝和可追溯隔离，不将坏价当真，也不因个别异常股阻断所有正常处理。
