@@ -49,6 +49,28 @@ def test_monitor_retries_stale_exchange_bars_and_deduplicates_the_current_bar(sc
     assert len(checks) == 2
 
 
+@pytest.mark.parametrize(("clock", "action", "publishes_week"), [
+    ("14:04:15", "scan", True),
+    ("14:05:00", None, False),
+    ("14:29:15", None, False),
+    ("14:34:59", None, False),
+    ("14:35:15", "monitor", False),
+])
+def test_pending_heavy_work_does_not_block_first_complete_bar(scheduled, monkeypatch, clock, action, publishes_week):
+    store, exp = scheduled
+    now = when(f"2026-12-03T{clock}")
+    events = []
+
+    def advance(ledger, identifier, selected, *, scan_as_of=None):
+        events.append(selected)
+        return archive(ledger, identifier, selected, now)
+
+    monkeypatch.setattr("multiedge.forward_schedule.run_forward", advance)
+    monkeypatch.setattr("multiedge.forward_schedule.publish_due_week", lambda *a, **k: events.append("weekly"))
+    assert tick(store, exp, now=now)["action"] == action
+    assert events == ([action] if action else []) + (["weekly"] if publishes_week else [])
+
+
 def test_scan_retries_only_after_backoff_and_never_enrolls_on_a_holiday(scheduled, monkeypatch):
     store, exp = scheduled
     now = when("2026-12-24T21:30:05")

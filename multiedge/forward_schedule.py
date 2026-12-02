@@ -17,6 +17,7 @@ from .research import ResearchStore, encoded
 
 SCAN_RETRY = timedelta(minutes=20)
 MONITOR_RETRY = timedelta(seconds=45)
+OPEN_GUARD = timedelta(minutes=25)  # Exceeds the dedicated service's 20-minute startup timeout.
 MIN_DISK_FREE = 1024 ** 3
 
 
@@ -36,25 +37,33 @@ def _stamp(value):
     return datetime.fromisoformat(value) if value else None
 
 
-def _action(store, experiment_id, now):
+def _monitor_window(now):
     close_at = session_close(now.date())
+    if close_at is None:
+        return None
     opening = datetime.combine(now.date(), REGULAR_OPEN, NY)
-    if close_at is not None:
-        closing = datetime.combine(now.date(), close_at, NY)
-        if opening <= now <= closing + timedelta(minutes=10):
-            if now < opening + timedelta(minutes=5):
-                return None, None
-            expected = min(closing, now.replace(minute=now.minute - now.minute % 5, second=0, microsecond=0))
-            previous = _latest_cycle(store, experiment_id, "monitor") or {}
-            reference = previous.get("benchmark") or {}
-            last_bar = _stamp(reference.get("latest_completed_at"))
-            if (previous.get("status") == "completed" and last_bar and last_bar >= expected
-                    and (expected < closing or reference.get("session_complete") is True)):
-                return None, None
-            last_attempt = _stamp(previous.get("observed_at"))
-            if last_attempt and now - last_attempt < MONITOR_RETRY:
-                return None, None
-            return "monitor", None
+    closing = datetime.combine(now.date(), close_at, NY)
+    if opening - OPEN_GUARD <= now <= closing + timedelta(minutes=10):
+        return opening, closing
+    return None
+
+
+def _action(store, experiment_id, now, window):
+    if window:
+        opening, closing = window
+        if now < opening + timedelta(minutes=5):
+            return None, None
+        expected = min(closing, now.replace(minute=now.minute - now.minute % 5, second=0, microsecond=0))
+        previous = _latest_cycle(store, experiment_id, "monitor") or {}
+        reference = previous.get("benchmark") or {}
+        last_bar = _stamp(reference.get("latest_completed_at"))
+        if (previous.get("status") == "completed" and last_bar and last_bar >= expected
+                and (expected < closing or reference.get("session_complete") is True)):
+            return None, None
+        last_attempt = _stamp(previous.get("observed_at"))
+        if last_attempt and now - last_attempt < MONITOR_RETRY:
+            return None, None
+        return "monitor", None
 
     cutoff = scan_cutoff(now)
     last_good = _latest_cycle(store, experiment_id, "scan", complete=True) or {}
@@ -94,7 +103,8 @@ def tick(store, experiment_id, *, now=None, overview_file=None):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return {"status": "already_running"}
-        action, cutoff = _action(store, experiment_id, local)
+        window = _monitor_window(local)
+        action, cutoff = _action(store, experiment_id, local, window)
         receipt = {"experiment_id": experiment_id, "checked_at": now.isoformat(),
                    "ny_session_date": local.date().isoformat(), "calendar_verified": calendar_verified(local.date()),
                    "action": action, "status": "idle", "errors": {}}
@@ -108,9 +118,7 @@ def tick(store, experiment_id, *, now=None, overview_file=None):
                 receipt["errors"].update(cycle["errors"])
             except (ValueError, KeyError, OSError, RuntimeError) as error:
                 receipt.update(status="failed", errors={action: str(error)})
-        # Reserve the live window for quotes. Weekly publication can resume after a missed tick.
-        close_at = session_close(local.date())
-        if close_at is None or local.time() < REGULAR_OPEN or local > datetime.combine(local.date(), close_at, NY) + timedelta(minutes=10):
+        if window is None:
             try:
                 report = publish_due_week(store, experiment_id, store.root / "weekly-mra", now=now)
                 if report:
