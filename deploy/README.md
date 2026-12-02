@@ -75,6 +75,14 @@ sudo systemctl list-timers multiedge-paper-monitor.timer
 
 Five-minute checks execute each account's saved protection. V2 uses its frozen confluent structure policy; legacy holdings with `structure_ma20_hl_v1` retain that exact older policy, and accounts without trailing keep their initial protection. No account receives a replacement policy. Continue the existing 18:30 New York daily close reconciliation and the disabled status of the two historical example accounts.
 
+## Independent forward Paper schedule
+
+`multiedge-forward-paper.timer` runs the paired study. Its dedicated service executes a copy of the package under `/opt/multiedge-forward` as `multiedge-forward` and stores evidence under `/var/lib/multiedge-forward`. `/etc/multiedge-forward.conf` selects the registered experiment ID. The service restricts writes to its own directory and blocks access to `/var/lib/multiedge`.
+
+The timer wakes the scheduler every minute. The scheduler checks each completed five-minute bar during the New York cash-equity session and retries an incomplete close briefly. It scans completed daily data from 16:30 New York time, retrying incomplete scans no sooner than twenty minutes. Published NYSE dates account for holidays and early closes. Yahoo receipts confirm actual session and market-data coverage. Missed checks leave evidence gaps. [NYSE trading hours and holiday calendar](https://www.nyse.com/trade/hours-calendars)
+
+Use `systemctl status multiedge-forward-paper.timer` and `journalctl -u multiedge-forward-paper.service` to audit the schedule. The latest status is `scheduler-status.json` under the isolated directory. The `weekly-mra/week-YYYY-MM-DD.json` archive contains both immutable report IDs and the paired summary. To stop the isolated schedule, disable `multiedge-forward-paper.timer`.
+
 ## Historical v1 trailing activation and audit
 
 The source principles are the video's 20MA-with-buffer exit guidance and stronger-price structures (F2b, F4, G1/G2). The following are explicit project assumptions, not a verbatim video algorithm:

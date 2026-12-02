@@ -19,7 +19,9 @@ import urllib.parse
 import urllib.request
 from zoneinfo import ZoneInfo
 
+from .holding_review import normalize_review_policy
 from .pnl import record_daily_mark
+from .portfolio_risk import normalize_policy, quote_allocation, reservation_entry_price
 
 
 NY = ZoneInfo("America/New_York")
@@ -79,6 +81,14 @@ def _config(value):
         if exit_mode != "structural" or value["strategy_version"] != STRUCTURE_V2:
             raise ValueError("unsupported intraday strategy version")
         config["strategy_version"] = STRUCTURE_V2
+    if value.get("portfolio_policy") is not None:
+        if config.get("strategy_version") != STRUCTURE_V2:
+            raise ValueError("portfolio policy requires structural v2")
+        config["portfolio_policy"] = normalize_policy(value["portfolio_policy"])
+    if value.get("review_policy") is not None:
+        if config.get("strategy_version") != STRUCTURE_V2:
+            raise ValueError("review policy requires structural v2")
+        config["review_policy"] = normalize_review_policy(value["review_policy"])
     return config
 
 
@@ -139,6 +149,55 @@ def _skip(state, order, reason, now):
     if order.get("strategy_version") == STRUCTURE_V2:
         _entry_check(order, now, status="rejected", reason=reason)
     _event(state, "skipped", now, now, signal_id=order["signal_id"], ticker=order["ticker"], reason=reason)
+    _release_reservation(state, order, reason, now, now)
+
+
+def _release_reservation(state, order, reason, moment, now):
+    reservation = state.get("risk_reservations", {}).pop(order["signal_id"], None)
+    if reservation is not None:
+        _event(state, "risk_released", moment, now, signal_id=order["signal_id"], ticker=order["ticker"],
+               reason=reason, reservation=reservation)
+
+
+def _portfolio_quote(state, order, marks, price, fees, slip, quantity_cap=None):
+    config = state["config"]
+    others = (reserve for key, reserve in state["risk_reservations"].items() if key != order["signal_id"])
+    allocation = quote_allocation(config["portfolio_policy"], state["positions"], others, ticker=order["ticker"],
+                                  marks=marks, cash=state["cash"], fee=fees, slip=slip,
+                                  risk_fraction=config["risk_fraction"], entry_price=price, stop=order["stop"],
+                                  quantity_cap=quantity_cap)
+    allocation["holding_marks"] = [{"ticker": p["ticker"], "quantity": p["quantity"], "stop": p["stop"],
+                                    "mark": marks.get(p["ticker"])} for p in state["positions"]]
+    return allocation
+
+
+def _reserve_confirmed(state, orders, now, fees, slip):
+    latest = state["last_data_at"]
+    marks = {p["ticker"]: p["mark"] for p in state["positions"]
+             if not p.get("stale") and not p.get("data_error") and p["mark_timestamp"] == latest
+             and _stamp(now) - _stamp(latest) <= timedelta(minutes=10)}
+    for order in orders:
+        if order["status"] != "pending":
+            continue
+        session_end = order["entry_confirmation"]["price_bar"]["session_end"]
+        if _stamp(now) >= _stamp(session_end):
+            _skip(state, order, "signal_expired", now)
+            continue
+        cap = reservation_entry_price(order["risk_plan"], fees, slip)
+        if cap is None:
+            _skip(state, order, "portfolio_unavailable_entry_price", now)
+            continue
+        allocation = _portfolio_quote(state, order, marks, cap, fees, slip)
+        audit = {"entry_price_cap": cap, "valuation_at": latest, **allocation}
+        order["entry_checks"]["portfolio_reservation"] = audit
+        if not allocation["quantity"]:
+            _skip(state, order, allocation["reason"], now)
+            continue
+        reservation = {"ticker": order["ticker"], "quantity": allocation["quantity"], "session_end": session_end,
+                       "reserved_at": now, **{key: allocation[key] for key in ("risk", "notional", "cash")}}
+        state["risk_reservations"][order["signal_id"]] = reservation
+        _event(state, "risk_reserved", now, now, signal_id=order["signal_id"], ticker=order["ticker"],
+               reservation=reservation, allocation=audit)
 
 
 def _entry_check(order, now, **values):
@@ -376,6 +435,7 @@ verify upstream that the signal itself used completed daily data.
     config = _config(config)
     exit_mode = config.get("exit_mode", "fixed_percent")
     structure_v2 = config.get("strategy_version") == STRUCTURE_V2
+    portfolio = config.get("portfolio_policy")
     if structure_v2:
         from .structure_v2 import ENTRY_POLICY, entry_price_check
     resuming = state is not None
@@ -406,6 +466,11 @@ verify upstream that the signal itself used completed daily data.
             raise ValueError("v2 policy must be frozen at account creation and cannot change")
         if state.get("trailing_policy", trailing_policy).get("version") != STRUCTURE_V2:
             raise ValueError("v2 trailing policy does not match strategy version")
+    if portfolio:
+        if not resuming:
+            state["risk_reservations"] = {}
+        elif "risk_reservations" not in state:
+            raise ValueError("portfolio account is missing its risk reservations")
     policy = _trailing_policy(state, trailing_policy, now_stamp)
     _register_stop_updates(state, stop_updates, policy, now_stamp)
     state.setdefault("coverage_gaps", {})
@@ -455,6 +520,9 @@ verify upstream that the signal itself used completed daily data.
     for order in state["orders"]:
         if order["status"] != "pending":
             continue
+        if portfolio and order.get("entry_session") and order["entry_session"] < today:
+            _skip(state, order, "signal_expired", now_text)
+            continue
         if not reference_fresh:
             order["reason"] = "calendar_unavailable"
             continue
@@ -482,6 +550,7 @@ verify upstream that the signal itself used completed daily data.
                 continue
             groups.setdefault(value["timestamp"], {})[ticker] = value
     fees, slip = config["fee_bps"] / 10000, config["slippage_bps"] / 10000
+    confirmed = []
     for moment, group in sorted(groups.items()):
         # Missing held-stock intervals can contain unseen exits. Keep the ticker
         # watermark unchanged so a later complete fetch can reconcile them.
@@ -518,6 +587,9 @@ verify upstream that the signal itself used completed daily data.
             elif position["target"] is not None and value["open"] >= position["target"]:
                 _close(state, position, value["open"], value, "target_gap", now_text, fees, slip)
         _apply_stop_updates(state, group, moment, now_text, fees, slip)
+        if portfolio:
+            # Same-time opens are also valid marks for earlier fills in this group.
+            marks = {ticker: bar["open"] for ticker, bar in group.items() if bar["volume"] > 0}
         for order in sorted(state["orders"], key=lambda o: (o["signal_date"], o["ticker"], o["signal_id"])):
             value = group.get(order["ticker"])
             if (order["status"] != "pending" or not reference_fresh or value is None
@@ -529,7 +601,10 @@ verify upstream that the signal itself used completed daily data.
                 _skip(state, order, "already_holding", now_text)
                 continue
             if structure_v2:
+                had_confirmation = order.get("entry_confirmation") is not None
                 if not _v2_retest(state, order, value, now_text, normalized[order["ticker"]][-1]["end"]):
+                    if portfolio and not had_confirmation and order.get("entry_confirmation"):
+                        confirmed.append(order)
                     continue
                 checked = entry_price_check(order["risk_plan"], value["open"],
                                             fee_bps=config["fee_bps"], slippage_bps=config["slippage_bps"])
@@ -551,10 +626,27 @@ verify upstream that the signal itself used completed daily data.
             target_pct = config["take_profit_pct"] if exit_mode == "fixed_percent" else (target / price - 1 if target is not None else None)
             planned_rr = target_pct / stop_pct if target_pct is not None else None
             risk_per_share = checked["net_risk_per_share"] if structure_v2 else price - stop
-            quantity = min(math.floor(_equity(state) * config["risk_fraction"] / risk_per_share),
+            equity_before = _equity(state)
+            risk_budget = equity_before * config["risk_fraction"]
+            quantity = min(math.floor(risk_budget / risk_per_share),
                            math.floor(state["cash"] / (price * (1 + fees))))
+            refusal = "insufficient_budget"
+            if portfolio:
+                reservation = state["risk_reservations"].get(order["signal_id"])
+                if reservation is None:
+                    _skip(state, order, "portfolio_reservation_missing", now_text)
+                    continue
+                allocation = _portfolio_quote(state, order, marks, price, fees, slip, reservation["quantity"])
+                order["entry_checks"]["portfolio_fill"] = {"valuation_at": moment, **allocation}
+                equity_before = allocation["equity"]
+                risk_budget = allocation.get("limits", {}).get("trade_risk")
+                quantity, refusal = allocation["quantity"], allocation["reason"]
+            if structure_v2:
+                order["entry_checks"]["position_sizing"] = {
+                    "equity_before": equity_before, "cash_before": state["cash"], "risk_budget": risk_budget,
+                }
             if quantity <= 0:
-                _skip(state, order, "insufficient_budget", now_text)
+                _skip(state, order, refusal, now_text)
                 continue
             entry_fee = quantity * price * fees
             state["cash"] -= quantity * price + entry_fee
@@ -585,6 +677,8 @@ verify upstream that the signal itself used completed daily data.
                    **({"risk_plan": order["risk_plan"], "stop": stop, "target": target, "exit_mode": exit_mode,
                        "planned_rr": planned_rr} if exit_mode == "structural" else {}),
                    **({"strategy_version": STRUCTURE_V2, "entry_checks": copy.deepcopy(order["entry_checks"])} if structure_v2 else {}))
+            if portfolio:
+                _release_reservation(state, order, "filled", moment, now_text)
         for position in list(state["positions"]):
             value = group.get(position["ticker"])
             if value is None or value["volume"] <= 0:
@@ -618,6 +712,13 @@ verify upstream that the signal itself used completed daily data.
             state["equity_curve"][-1] = point
         else:
             state["equity_curve"].append(point)
+    if portfolio:
+        for order in state["orders"]:
+            reservation = state["risk_reservations"].get(order["signal_id"])
+            if reservation and now_stamp >= _stamp(reservation["session_end"]):
+                _skip(state, order, "signal_expired", now_text)
+        _reserve_confirmed(state, sorted(confirmed, key=lambda o: (o["signal_date"], o["ticker"], o["signal_id"])),
+                           now_text, fees, slip)
     _closed_stop_updates(state, now_text)
     state["last_checked_at"] = now_text
     equity = _equity(state)
@@ -649,6 +750,7 @@ verify upstream that the signal itself used completed daily data.
             **{key: state[key] for key in ("positions", "orders", "trades", "events", "equity_curve")},
             "daily_marks": state.get("daily_marks", []), "metrics": metrics,
             **({"strategy_version": STRUCTURE_V2, "entry_policy": state["entry_policy"]} if structure_v2 else {}),
+            **({"portfolio_policy": portfolio, "risk_reservations": state["risk_reservations"]} if portfolio else {}),
             **({key: state[key] for key in ("trailing_policy", "stop_updates", "stop_adjustments")} if policy is not None else {}),
             "assumptions": ["真实完整5分钟K线模拟，不是交易所逐笔成交", "BUY只在下一实际交易日首次登记后的K线开盘模拟入场",
                             "登记前不补买；超过下一交易日的信号作废",

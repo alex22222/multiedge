@@ -148,8 +148,10 @@ class ResearchStore:
             pass
         return self._save("run", run["run_id"], run)
 
-    def get_run(self, run_id):
+    def get_run(self, run_id, *, include_evidence=True):
         run = self._get("run", run_id)
+        if not include_evidence:
+            return run
         for row in run["results"]:
             for layer in ("cognitive", "intuitive"):
                 try:
@@ -189,6 +191,51 @@ class ResearchStore:
 
     def get_paper(self, account_id):
         return self._get("paper", account_id)
+
+    def save_agent_snapshot(self, source, rule_set, decisions, cards, *, mra=None):
+        """Commit the snapshot and its immutable records together."""
+        records = [("agent_rules", rule_set["version"], rule_set)]
+        records.extend(("agent_decision", d["decision_id"], d) for d in decisions)
+        records.extend(("agent_card", c["revision"], c) for c in cards)
+        index = {"schema_version": 1, "source": source, "rule_version": rule_set["version"],
+                 "decision_ids": [d["decision_id"] for d in decisions],
+                 "card_revisions": [c["revision"] for c in cards]}
+        if mra is not None:
+            index["mra"] = mra
+        snapshot_id = digest(index)
+        records.append(("agent_snapshot", snapshot_id, index))
+        with self._db() as db:
+            now = utc_now()
+            for kind, key, value in records:
+                payload = encoded(value)
+                result = db.execute("INSERT INTO records VALUES (?,?,?,?) ON CONFLICT(kind,id) DO NOTHING",
+                                    (kind, key, payload, now))
+                if result.rowcount == 0:
+                    old = db.execute("SELECT payload FROM records WHERE kind=? AND id=?", (kind, key)).fetchone()
+                    if old[0] != payload:
+                        raise ValueError(f"Agent 记录 {kind}:{key} 已存在不同内容")
+        return snapshot_id
+
+    def get_agent_snapshot(self, snapshot_id):
+        with self._db() as db:
+            row = db.execute("SELECT payload, created_at FROM records WHERE kind='agent_snapshot' AND id=?",
+                             (snapshot_id,)).fetchone()
+            if row is None:
+                raise KeyError(f"未找到 Agent 快照 {snapshot_id}")
+            index, recorded_at = json.loads(row[0]), row[1]
+
+            def read_many(kind, keys):
+                rows = db.execute("SELECT id,payload FROM records WHERE kind=? "
+                                  "AND id IN (SELECT value FROM json_each(?))", (kind, encoded(keys)))
+                found = {key: json.loads(payload) for key, payload in rows}
+                return [found[key] for key in keys]
+
+            return {"snapshot_id": snapshot_id, "schema_version": index["schema_version"],
+                    "recorded_at": recorded_at, "source": index["source"],
+                    "rule_set": read_many("agent_rules", [index["rule_version"]])[0],
+                    "decisions": read_many("agent_decision", index["decision_ids"]),
+                    "trade_cards": read_many("agent_card", index["card_revisions"]),
+                    **({"mra": index["mra"]} if "mra" in index else {})}
 
     def save_evidence(self, run_id, ticker, layer, value):
         if layer not in ("cognitive", "intuitive"):

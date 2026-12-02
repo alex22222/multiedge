@@ -103,6 +103,7 @@ def daily(data_dir, state_dir, universe_path=None, provider="yahoo"):
             paper_errors["默认v2"] = str(error)
     for account in store.papers():
         if (valid and account["mode"] == "forward" and account["account_id"] != automatic_id and not account.get("automation_disabled")
+                and not any((account.get("config") or {}).get(key) for key in ("portfolio_policy", "review_policy"))
                 and account.get("provider_id") == run["data_snapshot"]["provider_id"]
                 and account.get("engine_revision") == run.get("engine_revision")):
             # Legacy automatic structural accounts finish their already saved

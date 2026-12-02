@@ -1,0 +1,11 @@
+[Unit]
+Description=Check the isolated Multi-Edge forward Paper schedule
+
+[Timer]
+OnCalendar=*-*-* *:*:15 UTC
+AccuracySec=1s
+Persistent=false
+Unit=multiedge-forward-paper.service
+
+[Install]
+WantedBy=timers.target
