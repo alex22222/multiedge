@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from .dashboard import ResearchService
+from .forward_overview import read_overview
 from .research import clean, validate_ticker
 from .report import LONG_START, render_report
 
@@ -36,7 +37,7 @@ p.note{color:#8a97a8;font-size:12px;width:100%;margin:8px 0 0}
 </form></body></html>"""
 
 
-def make_handler(data_dir="data", start=None, state_dir="state"):
+def make_handler(data_dir="data", start=None, state_dir="state", *, forward_overview_file=None):
     start = start or LONG_START
     service = ResearchService(data_dir, state_dir)
     static_dir = Path(__file__).parent / "static"
@@ -82,6 +83,8 @@ def make_handler(data_dir="data", start=None, state_dir="state"):
                 elif path == "/api/experiment":
                     result = service.experiment(**body)
                 elif path == "/api/paper":
+                    if {"portfolio_policy", "review_policy", "registration_at"} & body.keys():
+                        raise ValueError("独立 Paper 政策请通过独立运行入口登记")
                     result = service.paper(**body)
                 elif path == "/api/evidence":
                     result = service.store.save_evidence(body["run_id"], body["ticker"], body["layer"], body)
@@ -105,6 +108,12 @@ def make_handler(data_dir="data", start=None, state_dir="state"):
                 return
             if u.path == "/health":
                 self._json({"status": "ok", "service": "multiedge", "execution": "research-and-paper"})
+                return
+            if u.path == "/api/forward-overview":
+                if u.query:
+                    self._json({"error": "独立 Paper 总览不接受查询参数"}, 400)
+                else:
+                    self._json(read_overview(forward_overview_file))
                 return
             if u.path.startswith("/api/"):
                 q = self._query()
@@ -163,9 +172,11 @@ def main():
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--data-dir", default="data")
     ap.add_argument("--state-dir", default="state")
+    ap.add_argument("--forward-overview-file", type=Path, help="只读独立 Paper 总览 JSON")
     ap.add_argument("--start", default=None, help=f"数据起始日（默认 {LONG_START} 长历史）")
     args = ap.parse_args()
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(args.data_dir, args.start, args.state_dir))
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(args.data_dir, args.start, args.state_dir,
+                                                                    forward_overview_file=args.forward_overview_file))
     print(f"multiedge.app 已启动：http://{args.host}:{args.port}/ （Ctrl+C 停止）")
     try:
         server.serve_forever()

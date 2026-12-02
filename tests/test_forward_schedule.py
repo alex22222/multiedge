@@ -89,3 +89,21 @@ def test_half_session_closes_through_its_final_retry_and_publication_runs_outsid
     assert tick(store, exp, now=when("2026-12-24T18:09:00"))["action"] is None
     assert tick(store, exp, now=when("2026-12-24T18:11:00"))["action"] is None
     assert events == ["monitor", "weekly"]
+
+
+def test_overview_export_runs_on_idle_tick_and_failure_is_reported(scheduled, monkeypatch):
+    store, exp = scheduled
+    now = when("2026-12-24T18:11:00")
+    archive(store, exp, "scan", when("2026-12-23T22:01:00"),
+            scan={"as_of": "2026-12-23", "requested_as_of": "2026-12-23", "complete": True})
+    overview = store.root / "overview.json"
+    received = []
+
+    def publish(ledger, identifier, path, *, scheduler_receipt):
+        received.append((ledger, identifier, path, scheduler_receipt["status"]))
+        raise OSError("export directory unavailable")
+
+    monkeypatch.setattr("multiedge.forward_schedule.publish_overview", publish)
+    receipt = tick(store, exp, now=now, overview_file=overview)
+    assert received == [(store, exp, overview, "idle")]
+    assert receipt["errors"] == {"overview": "export directory unavailable"}

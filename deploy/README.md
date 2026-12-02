@@ -83,6 +83,14 @@ The timer wakes the scheduler every minute. The scheduler checks each completed 
 
 Use `systemctl status multiedge-forward-paper.timer` and `journalctl -u multiedge-forward-paper.service` to audit the schedule. The latest status is `scheduler-status.json` under the isolated directory. The `weekly-mra/week-YYYY-MM-DD.json` archive contains both immutable report IDs and the paired summary. To stop the isolated schedule, disable `multiedge-forward-paper.timer`.
 
+### Overview publication
+
+Install `multiedge-forward-overview-publisher.conf` in `multiedge-forward-paper.service.d` and `multiedge-overview.conf` in `multiedge.service.d`. Point `/opt/multiedge-forward/current` and `/opt/multiedge/overview-current` at the tested release. The forward timer uses its existing interpreter. The overview release can reuse the retained legacy virtual environment. The legacy scan and monitor continue to use `/opt/multiedge/current`.
+
+Provision `/var/lib/multiedge-forward-web` as `multiedge-forward:multiedge` with mode `2750`. The forward tick atomically writes `overview.json` with mode `0640`. The web service mounts the export read-only and masks `/var/lib/multiedge-forward`. Verify the application’s `/api/forward-overview` response and the existing shared-login gate after restarting `multiedge.service`. The normal deployment script seeds the legacy database. For an overview-only release, stage and test the source archive separately, install the two drop-ins, then restart the web service.
+
+To revert the overview, restore the prior drop-ins and release pointers, reload systemd, and restart `multiedge.service`. Keep both ledgers and the active timers in place.
+
 ## Historical v1 trailing activation and audit
 
 The source principles are the video's 20MA-with-buffer exit guidance and stronger-price structures (F2b, F4, G1/G2). The following are explicit project assumptions, not a verbatim video algorithm:

@@ -45,3 +45,40 @@ input,select,textarea{background:var(--surface);border-color:var(--line);color:v
 @media(max-width:760px){.site-header{position:static;padding:calc(8px + env(safe-area-inset-top)) 12px 0}.site-bar{gap:8px;padding:8px 10px}.site-nav{order:3;width:100%;flex-wrap:nowrap;overflow-x:auto}.site-nav a{font-size:12px}.theme-button{min-height:44px}.sidebar{margin:0 12px;padding:20px 0 0}.nav{margin:14px 0 0}.topbar{margin:0 12px;padding:0}.main-shell{margin:0}main{padding:24px 12px 18px}}
 
 .scan-status-note{padding:0 22px 18px;font-size:11px;line-height:1.9;color:var(--muted);overflow-wrap:anywhere}.scan-facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 24px;padding:0 22px 20px;margin:0}.scan-facts>div{min-width:0}.scan-facts dt{font-size:10px;color:var(--muted)}.scan-facts dd{margin:7px 0 0;font-size:13px;line-height:1.7;overflow-wrap:anywhere}.scan-attempt{padding:17px 22px;border-top:1px solid var(--line);font-size:11px;line-height:1.9;overflow-wrap:anywhere}.scan-attempt p{color:var(--muted);margin-top:6px}.scan-attempt.is-failed{border-left:3px solid var(--amber);background:rgba(214,170,111,.04)}.scan-status-panel>.scan-status-note:last-child{padding-top:12px;font-size:10px}@media(max-width:650px){.scan-facts{grid-template-columns:1fr;gap:12px}.scan-status-panel .panel-heading{align-items:flex-start}.scan-status-panel .badge{flex-shrink:0}}
+
+.forward-paper-panel>.panel-heading{margin-bottom:12px}
+.forward-runs,.forward-accounts{display:grid;gap:14px;margin:16px 0 0}
+.forward-runs{grid-template-columns:repeat(3,minmax(0,1fr));padding:13px 15px;border:1px solid var(--line);border-radius:9px}
+.forward-runs dt,.forward-account-counts dt{color:var(--muted);font-size:11px}
+.forward-runs dd,.forward-account-counts dd{margin:3px 0 0;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.forward-accounts{grid-template-columns:repeat(2,minmax(0,1fr))}
+.forward-account{min-width:0;padding:15px;border:1px solid var(--line);border-radius:10px;background:var(--surface-high)}
+.forward-account h3{margin-bottom:2px}
+.forward-account-id{margin-bottom:8px;overflow-wrap:anywhere}
+.forward-account-id:empty{display:none}
+.forward-account-latest{display:flex;align-items:center;gap:5px 8px;flex-wrap:wrap}
+.forward-account-counts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:12px 0 0;padding-top:11px;border-top:1px solid var(--line)}
+.forward-account-counts dd{font-size:20px;font-weight:600}
+.forward-weekly{border-top:1px solid var(--line);margin-top:20px;padding-top:16px}
+.forward-weekly-heading{display:flex;align-items:end;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.forward-weekly-heading h3{margin-bottom:0}
+.forward-weekly-heading label{gap:4px}
+.forward-weekly-heading select{padding:6px 26px 6px 9px;font-size:12px}
+#forward-week-status{margin-top:6px}
+.forward-weekly-table{table-layout:fixed;white-space:normal;margin-top:9px}
+.forward-weekly-table th,.forward-weekly-table td{font-size:12px;border-bottom:1px solid var(--line);padding:8px 10px;overflow-wrap:anywhere}
+.forward-weekly-table tbody th{color:var(--text);background:var(--surface);border-top:0}
+.forward-weekly-table td,.forward-weekly-table thead th:not(:first-child){text-align:right}
+#forward-week-note{margin-top:11px}
+.forward-weekly-ids{margin-top:10px;color:var(--muted);font-size:11px}
+.forward-weekly-ids summary{cursor:pointer}
+.forward-weekly-ids .source-facts{margin:8px 0 0}
+.forward-weekly-ids .forward-accounts{margin-top:9px}
+.forward-review-card h4{margin:0 0 6px;font-size:13px;color:var(--text)}
+.forward-review-counts,.forward-review-drafts{list-style:none;margin:8px 0 0;padding:0}
+.forward-review-counts{display:flex;gap:5px 8px;flex-wrap:wrap}
+.forward-review-counts li{padding:2px 7px;border:1px solid var(--line);border-radius:5px}
+.forward-review-drafts li{border-top:1px solid var(--line);padding-top:8px;margin-top:8px;overflow-wrap:anywhere}
+.forward-review-drafts strong{color:var(--text)}
+@media(max-width:650px){.forward-runs{grid-template-columns:repeat(2,minmax(0,1fr))}.forward-weekly-table th,.forward-weekly-table td{padding:7px 5px}}
+@media(max-width:540px){.forward-accounts{grid-template-columns:1fr}}

@@ -3,12 +3,14 @@ import argparse
 from datetime import datetime, timedelta, timezone
 import fcntl
 import json
+import os
 from pathlib import Path
 from shutil import disk_usage
 import tempfile
 
 from .agent_forward import get_manifest, run_forward
 from .forward_calendar import NY, REGULAR_OPEN, calendar_verified, scan_cutoff, session_close
+from .forward_overview import publish_overview
 from .forward_weekly import publish_due_week
 from .research import ResearchStore, encoded
 
@@ -78,7 +80,7 @@ def _write_status(root, receipt):
             temporary.unlink(missing_ok=True)
 
 
-def tick(store, experiment_id, *, now=None):
+def tick(store, experiment_id, *, now=None, overview_file=None):
     manifest = get_manifest(store, experiment_id)
     expected = {arm["account_id"] for arm in manifest["arms"].values()}
     if not {account["account_id"] for account in store.papers()} <= expected:
@@ -115,6 +117,11 @@ def tick(store, experiment_id, *, now=None):
                     receipt["published_report_id"] = report["report_id"]
             except (ValueError, KeyError, OSError, RuntimeError) as error:
                 receipt["errors"]["weekly"] = str(error)
+        if overview_file:
+            try:
+                publish_overview(store, experiment_id, overview_file, scheduler_receipt=receipt)
+            except (ValueError, KeyError, OSError, RuntimeError) as error:
+                receipt["errors"]["overview"] = str(error)
         _write_status(store.root, receipt)
     return receipt
 
@@ -126,7 +133,8 @@ def main():
     args = parser.parse_args()
     if not (args.state_dir / "research.sqlite3").is_file():
         parser.error("请指定已有前向试验的独立库")
-    result = tick(ResearchStore(args.state_dir), args.experiment_id)
+    result = tick(ResearchStore(args.state_dir), args.experiment_id,
+                  overview_file=os.environ.get("MULTIEDGE_FORWARD_OVERVIEW_FILE"))
     if result.get("action") or result.get("errors") or result.get("published_report_id"):
         print(encoded(result), flush=True)
     if result.get("errors") or result["status"] in ("partial", "failed"):

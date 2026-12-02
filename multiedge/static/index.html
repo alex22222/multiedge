@@ -55,6 +55,31 @@
             <div class="scan-attempt" id="scan-attempt"><strong id="scan-attempt-title">尚无扫描回执</strong><p id="scan-attempt-detail"></p><ul class="evidence-list" id="scan-errors"></ul></div>
             <p class="scan-status-note">快照日期为美股纽约交易日，任务时间显示北京时间。下方保留所选历史快照；休市或等待扫描时不生成零结果。<span id="scan-checked-at"></span></p>
           </article>
+          <article class="panel forward-paper-panel" id="forward-paper-panel" aria-labelledby="forward-paper-title">
+            <div class="panel-heading"><h2 id="forward-paper-title">独立 Paper</h2><span class="badge muted" id="forward-paper-status" role="status">正在读取</span></div>
+            <p id="forward-paper-message" class="muted-text">正在读取前向试验回执。</p>
+            <div id="forward-paper-data" hidden>
+              <dl class="forward-runs" id="forward-paper-runs"></dl>
+              <div class="forward-accounts" id="forward-paper-accounts"></div>
+              <section class="forward-weekly" aria-labelledby="forward-week-title">
+                <div class="forward-weekly-heading">
+                  <h3 id="forward-week-title">周度 MRA</h3>
+                  <label id="forward-week-filter" hidden><span>复盘周 · 纽约</span><select id="forward-week-select"></select></label>
+                </div>
+                <p id="forward-week-status" class="muted-text" role="status"></p>
+                <div id="forward-week-report" hidden>
+                  <table class="forward-weekly-table">
+                    <caption class="sr-only">独立 Paper 账户周度复盘对比</caption>
+                    <thead><tr><th scope="col">指标</th><th scope="col">对照账户</th><th scope="col">组合风控账户</th></tr></thead>
+                    <tbody id="forward-week-metrics"></tbody>
+                  </table>
+                  <p class="muted-text" id="forward-week-note"></p>
+                  <details class="forward-weekly-ids"><summary>复盘分类与调整草案</summary><div class="forward-accounts" id="forward-week-review"></div></details>
+                  <details class="forward-weekly-ids"><summary>报告编号</summary><dl class="source-facts" id="forward-week-ids"></dl></details>
+                </div>
+              </section>
+            </div>
+          </article>
           <div class="snapshot-banner" id="snapshot-banner">
             <div class="snapshot-icon" aria-hidden="true">◈</div><div class="snapshot-copy"><strong id="snapshot-title">等待研究快照</strong><p id="snapshot-description">加载后会分别显示任务汇总与实际载入的明细范围。</p></div><span class="badge muted" id="snapshot-status">未载入</span>
           </div>

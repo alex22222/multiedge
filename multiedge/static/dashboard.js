@@ -84,6 +84,8 @@ let selectedPaper = null;
 let paperPnlAccountId = null;
 let loadSequence = 0;
 let toastTimer;
+let forwardOverview = null;
+let forwardLoading = false;
 
 function node(tag, className, text) {
   const item = document.createElement(tag);
@@ -223,6 +225,178 @@ function addFact(list, label, value) {
   const row = node('div');
   row.append(node('dt', '', label), node('dd', '', value));
   list.append(row);
+}
+
+const forwardArms = { control: '对照账户', candidate: '组合风控账户' };
+const forwardStatuses = {
+  completed: '已完成', partial: '部分完成', failed: '失败', idle: '等待下次检查', checked: '已检查',
+  no_active_orders: '无待执行订单或持仓', market_closed: '休市', data_error: '行情异常',
+  trailing_error: '移动止损证据异常', superseded: '已有更新回执', disabled: '已停用',
+};
+const forwardUnavailableMessages = {
+  not_configured: '此页面尚未接入独立 Paper 回执。',
+  snapshot_missing: '等待独立 Paper 发布首份回执。',
+  snapshot_unreadable: '独立 Paper 回执暂时无法读取。',
+  invalid_snapshot: '独立 Paper 回执未通过校验。',
+};
+const forwardReviewCategories = {
+  followed_profit: '遵守规则 · 盈利', followed_loss: '遵守规则 · 亏损', deviation_profit: '偏离规则 · 盈利',
+  deviation_loss: '偏离规则 · 亏损', partially_deviated: '部分偏离', unassessable: '不可评估',
+  flat: '持平', outcome_unknown: '结果未知',
+};
+
+function renderForwardReview(accounts) {
+  $('forward-week-review').replaceChildren(...Object.values(forwardArms).map((label, index) => {
+    const account = accounts[index];
+    const card = node('section', 'forward-account forward-review-card');
+    card.append(node('h4', '', label));
+    const categories = Object.entries(forwardReviewCategories).filter(([key]) => account.category_counts?.[key] > 0);
+    const counts = node('ul', 'forward-review-counts');
+    counts.append(...categories.map(([key, name]) => node('li', '', `${name} ${fmt(account.category_counts[key], 0)} 笔`)));
+    card.append(categories.length ? counts : node('p', 'muted-text', account.closed_count === 0 ? '无平仓复盘样本。' : '暂无复盘分类。'));
+
+    const drafts = account.adjustments || [];
+    const list = node('ul', 'forward-review-drafts');
+    list.append(...drafts.map((draft) => {
+      const row = node('li');
+      row.append(node('strong', '', draft.issue || forwardReviewCategories[draft.category] || '调整草案'));
+      if (draft.proposal) row.append(node('p', '', `拟调整　${draft.proposal}`));
+      if (draft.validation) row.append(node('p', '', `验收方法　${draft.validation}`));
+      if (numeric(draft.sample_size)) row.append(node('p', 'muted-text', `样本 ${fmt(draft.sample_size, 0)} 笔`));
+      return row;
+    }));
+    card.append(drafts.length ? list : node('p', 'muted-text', '无已归档调整草案。'));
+    return card;
+  }));
+}
+
+function renderForwardWeek() {
+  const weekly = forwardOverview?.weekly;
+  const reports = weekly?.reports || [];
+  const report = reports.find((item) => item.report_id === $('forward-week-select').value) || reports[0];
+  $('forward-week-report').hidden = !report;
+  if (!report) {
+    const due = weekly?.next_due_at;
+    $('forward-week-status').textContent = weekly?.status === 'unavailable' ? '周报档案暂时无法核验。'
+      : due ? `等待周报归档，统计期截止北京时间 ${dateLabel(due, true)}。` : '尚无已归档周报。';
+    return;
+  }
+  const start = report.period?.week_start;
+  const end = report.period?.week_end_exclusive;
+  $('forward-week-status').textContent = start && end ? `纽约时间 ${start} 至 ${end} 00:00` : '已归档周报';
+  const observation = report.observation || {};
+  const countDays = (days) => Array.isArray(days) ? fmt(days.length, 0) : '—';
+  const coverage = `观察交易日 ${countDays(observation.reference_observation_dates)} · 收盘行情完整 ${countDays(observation.complete_reference_close_dates)} · 合格配对会话 ${countDays(observation.qualified_paired_session_dates)}`;
+  const accounts = Object.keys(forwardArms).map((arm) => report.accounts?.[arm] || {});
+  const partialWeek = accounts.some((account) => account.period_scope === 'account_started_midweek');
+  const evidenceNotes = [coverage + '。'];
+  if (partialWeek) evidenceNotes.push('本周于周中启动。');
+  if (weekly?.status === 'unavailable') evidenceNotes.push('另有周报档案暂时无法核验。');
+  evidenceNotes.push('— 表示缺少样本或可用分母。');
+  $('forward-week-note').textContent = evidenceNotes.join('');
+  const rows = [
+    ['新候选', (item) => fmt(item.candidates_observed, 0)],
+    ['开仓', (item) => fmt(item.opened_count, 0)],
+    ['平仓', (item) => fmt(item.closed_count, 0)],
+    ['期末持仓', (item) => fmt(item.positions_at_cutoff, 0)],
+    ['期末挂单', (item) => fmt(item.pending_at_cutoff, 0)],
+    ['已实现净损益', (item) => money(item.net_pnl_usd)],
+    ['平均 R', (item) => fmt(item.expectancy_r, 3)],
+    ['胜率', (item) => numeric(item.win_rate) ? `${fmt(item.win_rate * 100, 1)}%` : '—'],
+    ['Profit Factor', (item) => fmt(item.profit_factor)],
+    ['已观测最大回撤', (item) => numeric(item.max_drawdown) ? `${fmt(item.max_drawdown * 100)}%` : '—'],
+    ['完全遵守 / 已评价', (item) => item.assessed_count > 0 && numeric(item.fully_followed_count)
+      ? `${fmt(item.fully_followed_count, 0)} / ${fmt(item.assessed_count, 0)}` : '—'],
+    ['平仓证据', (item) => item.closed_trade_evidence_status === 'partial' ? '有缺口'
+      : item.closed_count === 0 ? '无平仓样本' : item.closed_trade_evidence_status === 'complete' ? '齐全' : '—'],
+  ];
+  $('forward-week-metrics').replaceChildren(...rows.map(([label, format]) => {
+    const row = node('tr');
+    const heading = node('th', '', label);
+    heading.scope = 'row';
+    row.append(heading, ...accounts.map((account) => node('td', '', format(account))));
+    return row;
+  }));
+  renderForwardReview(accounts);
+  const ids = $('forward-week-ids');
+  ids.replaceChildren();
+  addFact(ids, '配对周报', report.report_id || '—');
+  Object.values(forwardArms).forEach((label, index) => addFact(ids, label, accounts[index].report_id || '—'));
+}
+
+function renderForwardOverview(loadError = false) {
+  const data = forwardOverview;
+  const ready = ['available', 'stale'].includes(data?.status);
+  const stale = ready && (loadError || data.status === 'stale');
+  const status = $('forward-paper-status');
+  const message = $('forward-paper-message');
+  $('forward-paper-data').hidden = !ready;
+  status.className = `badge ${stale ? 'amber' : ready ? 'mint' : 'muted'}`;
+  status.textContent = stale ? '显示上次回执' : ready ? '回执已更新' : '暂不可用';
+  message.hidden = ready && !stale;
+  message.textContent = stale ? '最新状态暂无法确认，下方保留上次回执。'
+    : (forwardUnavailableMessages[data?.reason] || '暂未取得独立 Paper 回执。');
+  if (!ready) return;
+
+  const runs = $('forward-paper-runs');
+  runs.replaceChildren();
+  const time = (stamp) => stamp ? dateLabel(stamp, true) : '—';
+  const outcome = (receipt) => {
+    const label = forwardStatuses[receipt?.status] || '待核验';
+    return receipt?.error_count > 0 ? `${label} · ${fmt(receipt.error_count, 0)} 项异常` : label;
+  };
+  const scan = data.scan;
+  const monitor = data.monitor;
+  const scheduler = data.scheduler;
+  addFact(runs, '调度回执 · 北京', `${outcome(scheduler)} · ${time(scheduler?.checked_at)}`);
+  addFact(runs, '最近扫描 · 北京', `${outcome(scan)} · ${time(scan?.observed_at)}`);
+  addFact(runs, '扫描行情 · 纽约交易日', scan?.as_of || '—');
+  addFact(runs, '扫描判定', scan?.counts
+    ? ['BUY', 'WATCH', 'NO'].map((kind) => `${kind} ${fmt(scan.counts[kind], 0)}`).join(' · ') : '—');
+  addFact(runs, '盘中检查 · 北京', `${outcome(monitor)} · ${time(monitor?.observed_at)}`);
+  addFact(runs, '最新完整 K 线 · 北京', time(monitor?.latest_completed_at));
+
+  $('forward-paper-accounts').replaceChildren(...Object.entries(forwardArms).map(([key, label]) => {
+    const account = data.accounts?.[key];
+    const card = node('section', 'forward-account');
+    const status = account?.monitor_status;
+    card.append(node('h3', '', label), node('p', 'muted-text forward-account-id', account?.account_id));
+    const latest = node('div', 'forward-account-latest');
+    latest.append(badge(forwardStatuses[status] || '监控待核实', ['data_error', 'trailing_error'].includes(status) ? 'amber' : 'muted'));
+    if (account?.observed_at) latest.append(node('span', 'muted-text', `账户快照 · 北京 ${time(account.observed_at)}`));
+    card.append(latest);
+    const counts = node('dl', 'forward-account-counts');
+    for (const [field, title] of [['pending', '挂单'], ['positions', '持仓'], ['trades', '累计平仓'], ['reservations', '风险预留']]) {
+      addFact(counts, title, fmt(account?.counts?.[field], 0));
+    }
+    card.append(counts);
+    return card;
+  }));
+
+  const select = $('forward-week-select');
+  const previous = select.value;
+  const reports = data.weekly?.reports || [];
+  select.replaceChildren(...reports.map((report) => {
+    const option = node('option', '', report.period?.week_start || '归档周');
+    option.value = report.report_id;
+    return option;
+  }));
+  if (reports.some((report) => report.report_id === previous)) select.value = previous;
+  $('forward-week-filter').hidden = reports.length < 2;
+  renderForwardWeek();
+}
+
+async function loadForwardOverview() {
+  if (forwardLoading || $('view-overview').hidden || document.hidden) return;
+  forwardLoading = true;
+  try {
+    forwardOverview = await api('api/forward-overview');
+    renderForwardOverview();
+  } catch {
+    renderForwardOverview(true);
+  } finally {
+    forwardLoading = false;
+  }
 }
 
 function renderScanStatus() {
@@ -1260,7 +1434,11 @@ async function loadWorkspace() {
   }
 }
 
-$('refresh-button').addEventListener('click', loadWorkspace);
+$('refresh-button').addEventListener('click', () => {
+  loadWorkspace();
+  loadForwardOverview();
+});
+$('forward-week-select').addEventListener('change', renderForwardWeek);
 $('run-select').addEventListener('change', async () => {
   const runId = $('run-select').value;
   if (!runId) return;
@@ -1400,7 +1578,13 @@ $('paper-account-select').addEventListener('change', async () => {
     setFormStatus('paper-form-status', error.message, true);
   }
 });
-window.addEventListener('hashchange', showView);
+window.addEventListener('hashchange', () => {
+  showView();
+  loadForwardOverview();
+});
+document.addEventListener('visibilitychange', loadForwardOverview);
+window.setInterval(loadForwardOverview, 60000);
 renderPaperFormPlan();
 showView();
 loadWorkspace();
+loadForwardOverview();

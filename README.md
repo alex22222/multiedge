@@ -94,7 +94,7 @@ Agent 快照记录预留、释放及实际定仓依据。组合账户由显式�
 
 ### 独立前向验证和周度 MRA
 
-用 `python3 -m multiedge.agent_forward --state-dir <独立目录>` 运行。`freeze --spec <协议 JSON>` 冻结研究池、板块映射和两套账户政策，输出 `experiment_id`。继续已有试验时从验收回执取该 ID。复用已有研究数据库会被拒绝。协议和当前试验可在 [前向验收回执](output/agent-phase4/forward-receipt.json) 中查看。
+用 `python3 -m multiedge.agent_forward --state-dir <独立目录>` 运行。`freeze --spec <协议 JSON>` 冻结研究池、板块映射和两套账户政策，输出 `experiment_id`。继续已有试验时从登记回执取该 ID，再用 `status` 查看协议和运行回执。复用已有研究数据库会被拒绝。
 
 | 子命令 | 使用方式 |
 | --- | --- |
@@ -104,9 +104,11 @@ Agent 快照记录预留、释放及实际定仓依据。组合账户由显式�
 | `weekly --experiment-id <ID> --week-start YYYY-MM-DD` | 纽约周一至下周一，周结束后按当周已取得的平仓证据分别归档。`show-week --report-id <ID>` 回读。 |
 | `status --experiment-id <ID>` | 查看冻结设置和最近扫描、盘中回执。`show-cycle --cycle-id <ID>` 回读指定回执。 |
 
-规则变更先用 `import-snapshot --path <导出的 Agent 快照>` 归档历史证据，再用 `propose --spec <提案 JSON>` 在观察窗之前冻结受影响规则、差异、替代解释和样本门槛。提案格式见前向验收回执的 `proposal_input`。用 `accept --proposal-id <ID> --evidence <验收证据 JSON>` 写入工程和前向两个裁定；`show-acceptance --acceptance-id <ID>` 回读。`engineering` 记录 `artifact_sha256`、四项 `checks` 及双臂 `historical_snapshot_ids`，`weekly_report_ids` 按 `control`、`candidate` 提供每周 ID。缺少完整配对交易时段、已核验平仓或周报时维持 `WITHHOLD`。验收保存研究结论，现行账户按开户版本管理。
+规则变更先用 `import-snapshot --path <导出的 Agent 快照>` 归档历史证据，再用 `propose --spec <提案 JSON>` 在观察窗之前冻结受影响规则、差异、替代解释和样本门槛。用 `accept --proposal-id <ID> --evidence <验收证据 JSON>` 写入工程和前向两个裁定，`show-acceptance --acceptance-id <ID>` 回读。`engineering` 记录 `artifact_sha256`、四项 `checks` 及双臂 `historical_snapshot_ids`，`weekly_report_ids` 按 `control`、`candidate` 提供每周 ID。缺少完整配对交易时段、已核验平仓或周报时维持 `WITHHOLD`。验收保存研究结论，现行账户按开户版本管理。
 
 前向试验沿用既有 5 分钟执行与数据源。服务器可用独立的 `multiedge-forward-paper.timer` 推进盘中监控、纽约 16:30 后日线扫描和周报发布。盘中回执按实际收到的 K 线计数，漏采时段保留为缺口。手动验证仍可使用 `session`、`scan` 和 `weekly`。当前试验覆盖固定风险预算、分组集中度和诊断，动态市况预算、流动性和财报压力规则仍待独立验证。历史全链路可用 `python3 -m pytest tests/test_agent_forward.py tests/test_weekly_mra.py tests/test_rule_acceptance.py -q` 复跑。
+
+概览页的「独立 Paper」区块读取定时器发布的只读摘要，显示两套账户的挂单、持仓、平仓、风险预留和带来源时间的检查回执。结束的纽约周会出现周度 MRA。空样本指标保留为空，过期回执标为上次数据。
 
 ## 文档
 
