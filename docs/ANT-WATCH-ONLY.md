@@ -38,3 +38,13 @@ Codex独立heartbeat在北京时间周二至周六08:00、09:00只读检查该�
 - `/var/lib/multiedge-watch-acceptance/`：仅root可读的部署前备份和验收；运行用户无法访问。
 
 工具入口：`python -m multiedge.watch_only register/check/status --state-dir <独立目录>`；登记需另加`--config watchlists/ANT.json`。部署脚本为`deploy/deploy-watch-only.sh`，不重启原v2或前向Paper服务。
+
+## 2026-12-04 启用验收
+
+- 独立发布：`/opt/multiedge-watch/releases/20261203T173843Z-33c3b77`。服务执行成功，timer为enabled/active，下一轮北京时间12/4 07:45，08:15补查。
+- 本地全套506项通过（基线488）；新增18项覆盖首次/第二次回踩、历史首轮不提醒、量/RR/收复门槛、短样本未知、行情失败不推进、政策冻结、截短历史、坏行情和精确来源锚。
+- 真实首轮截至纽约12/2：9根完整日线，`waiting_history`；无首次触及、无合格提醒。量基准仅4个合格完整日，尚不足20日，量能条件保持未知。登记参考区94.24–95.66及前高115.10只供跟踪，不是订单。
+- 原v2的29条记录与6账户、独立Paper原1011条记录与2账户全部保留，所有既有payload逐字段不变。独立Paper按原timer自然追加1条运行记录。原16项代码/服务/Caddy哈希、原发布路径和Web进程均不变。
+- 旧独立Paper文件的既有系统读取权限未改动；观察服务使用的systemd挂载沙箱实测拒绝访问两个Paper账本。隔离目录仅JSON/行情文件，没有SQLite或下单模块。
+- 当前聊天条件提醒：Codex heartbeat ID `ant`，北京时间周二至周六08:00/09:00，已回读为ACTIVE并确认聊天绑定。首次只读回取验证0合格事件，没有发送合成提醒。实际未来事件的聊天送达尚待发生；本机Codex定时检查不可用时，服务器outbox继续留存。
+- 服务器验收：`/var/lib/multiedge-watch-acceptance/acceptance.json`；本地副本：本worktree的`output/ant-watch-acceptance.json`。通知侧首轮回执：`/Users/henry/projects/multiedge/output/ant-watch-only/observations/`。原始研究锚的响应另存服务器验收目录并核对SHA-256。
