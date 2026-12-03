@@ -81,6 +81,8 @@ Five-minute checks execute each account's saved protection. V2 uses its frozen c
 
 The timer wakes the scheduler every minute. The scheduler checks each completed five-minute bar during the New York cash-equity session and retries an incomplete close briefly. It scans completed daily data from 16:30 New York time, retrying incomplete scans no sooner than twenty minutes. From 09:05 New York time through the close retry window, it reserves the worker for monitoring and defers scans and weekly publication. Published NYSE dates account for holidays and early closes. Yahoo receipts confirm actual session and market-data coverage. Missed checks leave evidence gaps. [NYSE trading hours and holiday calendar](https://www.nyse.com/trade/hours-calendars)
 
+An independent scan requires each Yahoo daily series to reach the requested trading date. A stale cached series is archived before the retry checks a fresh response. Only a validated response with that session can replace it.
+
 Use `systemctl status multiedge-forward-paper.timer` and `journalctl -u multiedge-forward-paper.service` to audit the schedule. The latest status is `scheduler-status.json` under the isolated directory. The `weekly-mra/week-YYYY-MM-DD.json` archive contains both immutable report IDs and the paired summary. To stop the isolated schedule, disable `multiedge-forward-paper.timer`.
 
 ### Overview publication

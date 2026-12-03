@@ -104,7 +104,8 @@ def _run_scan(service, manifest, scan_as_of=None):
     requested = scan_as_of.isoformat() if scan_as_of is not None else cutoff
     try:
         run = build_local_run(sorted(cohort), requested, service.data_dir, allow_download=True,
-                              source="Multi-Edge 独立前向 Paper · 冻结输入", provider=manifest["provider"])
+                              source="Multi-Edge 独立前向 Paper · 冻结输入", provider=manifest["provider"],
+                              require_yahoo_end=True)
     except (OSError, ValueError, RuntimeError) as error:
         return _cycle(store, manifest, "scan", "failed", scan={"requested_as_of": requested, "complete": False},
                       errors={"scan": str(error)})

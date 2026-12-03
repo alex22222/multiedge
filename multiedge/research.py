@@ -373,7 +373,8 @@ def load_prices(ticker, as_of, data_dir, allow_download=False, start="2023-06-01
     return frame.loc[:as_of].copy()
 
 
-def build_local_run(tickers, as_of, data_dir="data", allow_download=False, source="本地冻结规则复跑", provider="marketwatch"):
+def build_local_run(tickers, as_of, data_dir="data", allow_download=False, source="本地冻结规则复跑", provider="marketwatch",
+                    *, require_yahoo_end=False):
     datetime.strptime(as_of, "%Y-%m-%d")
     if provider not in ("marketwatch", "yahoo"):
         raise ValueError("未知行情源")
@@ -382,7 +383,8 @@ def build_local_run(tickers, as_of, data_dir="data", allow_download=False, sourc
     def prices(ticker, end=as_of):
         if provider == "yahoo":
             from .market import fetch_yahoo_daily
-            return fetch_yahoo_daily(ticker, "2023-06-01", end, Path(data_dir) / "yahoo")
+            options = {"require_end": True} if require_yahoo_end else {}
+            return fetch_yahoo_daily(ticker, "2023-06-01", end, Path(data_dir) / "yahoo", **options)
         return load_prices(ticker, as_of, data_dir, allow_download)
     results, hashes, ranges, recovered = [], {}, {}, {}
     spx = prices("SPX")

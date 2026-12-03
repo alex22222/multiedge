@@ -33,6 +33,10 @@ class YahooOHLCVError(ValueError):
     """A fresh provider response has an invalid price range or volume."""
 
 
+class YahooMissingSessionError(ValueError):
+    """A forward request has no valid bar for the requested session."""
+
+
 def _sha(payload):
     return hashlib.sha256(payload).hexdigest()
 
@@ -203,12 +207,39 @@ def _read_cache(csv_path, meta_path, cache_dir, ticker, provider_symbol, start, 
     return frame
 
 
-def fetch_yahoo_daily(ticker, start, end, cache_dir) -> pd.DataFrame:
+def _archive_short_cache(cache_dir, csv_path, meta_path):
+    metadata = meta_path.read_bytes()
+    archived = cache_dir / "superseded" / _sha(metadata)
+    for path, payload in ((archived / csv_path.name, csv_path.read_bytes()), (archived / meta_path.name, metadata)):
+        if path.exists():
+            if path.read_bytes() != payload:
+                raise ValueError("Yahoo immutable superseded cache content hash mismatch")
+        else:
+            _atomic(path, payload)
+
+
+def _publish_pending(pending, csv_path, meta_path, cache_args):
+    staged_csv, staged_meta = pending / csv_path.name, pending / meta_path.name
+    frame = _read_cache(staged_csv, staged_meta, *cache_args)
+    if frame.attrs["actual_end"] != frame.attrs["request_end"]:
+        raise ValueError("Yahoo staged cache does not contain the requested session")
+    _atomic(csv_path, staged_csv.read_bytes())
+    _atomic(meta_path, staged_meta.read_bytes())
+    # The staged metadata is the commit marker and outlives either replacement.
+    staged_meta.unlink()
+    staged_csv.unlink()
+    pending.rmdir()
+    frame.attrs["source_path"] = str(csv_path)
+    return frame
+
+
+def fetch_yahoo_daily(ticker, start, end, cache_dir, *, require_end=False) -> pd.DataFrame:
     """Fetch or verify one exact request in a dedicated Yahoo cache directory.
 
 Null rows are excluded with counts in attrs; malformed source data fails. Exact
 cached snapshots are immutable and hash-verified; corruption is surfaced rather
 than silently refetched. Exchange dates, not UTC timestamp dates, bound bars.
+An exact-session request retains prior verified short caches before refreshing.
 """
     if not isinstance(ticker, str):
         raise ValueError("ticker must be text")
@@ -227,12 +258,19 @@ than silently refetched. Exchange dates, not UTC timestamp dates, bound bars.
     cache_dir.mkdir(parents=True, exist_ok=True)
     csv_path = cache_dir / f"{ticker}_{start}_{end}.csv"
     meta_path = csv_path.with_suffix(".meta.json")
+    cache_args = (cache_dir, ticker, provider_symbol, start, end)
+    pending = cache_dir / ".pending" / csv_path.stem
     with csv_path.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if require_end and (pending / meta_path.name).exists():
+            return _publish_pending(pending, csv_path, meta_path, cache_args)
         if csv_path.exists() or meta_path.exists():
             if not (csv_path.exists() and meta_path.exists()):
                 raise ValueError("Yahoo cache is incomplete (CSV and metadata are both required)")
-            return _read_cache(csv_path, meta_path, cache_dir, ticker, provider_symbol, start, end)
+            cached = _read_cache(csv_path, meta_path, *cache_args)
+            if not require_end or cached.attrs["actual_end"] == end:
+                return cached
+            _archive_short_cache(cache_dir, csv_path, meta_path)
         period1 = int(datetime.combine(begin, time(), timezone.utc).timestamp())
         period2 = int(datetime.combine(finish + timedelta(days=1), time(), timezone.utc).timestamp())
         query = urllib.parse.urlencode({"period1": period1, "period2": period2, "interval": "1d", "events": "div,splits"})
@@ -252,6 +290,8 @@ than silently refetched. Exchange dates, not UTC timestamp dates, bound bars.
                 _atomic(raw_path, raw)
             try:
                 frame, details = _parse(raw, provider_symbol, start, end)
+                if require_end and details["actual_end"] != end:
+                    raise YahooMissingSessionError(f"Yahoo daily data ends on {details['actual_end']}; requested session {end} is missing")
                 break
             except (ValueError, RuntimeError) as error:
                 failure = {"ticker": ticker, "request_start": start, "request_end": end,
@@ -260,7 +300,7 @@ than silently refetched. Exchange dates, not UTC timestamp dates, bound bars.
                 rejected.append(failure)
                 name = f"{ticker}_{start}_{end}_{retrieved.strftime('%Y%m%dT%H%M%S%fZ')}_{attempt + 1}.json"
                 _atomic(cache_dir / "rejected" / name, json.dumps(failure, ensure_ascii=False, allow_nan=False).encode())
-                if not isinstance(error, YahooOHLCVError) or attempt == 1:
+                if not isinstance(error, (YahooOHLCVError, YahooMissingSessionError)) or attempt == 1:
                     raise
         csv_bytes = _csv(frame)
         meta = {"schema_version": 1, "provider": PROVIDER, "price_basis": PRICE_BASIS,
@@ -269,7 +309,12 @@ than silently refetched. Exchange dates, not UTC timestamp dates, bound bars.
                 "csv_sha256": _sha(csv_bytes), "raw_artifact": f"raw/{raw_hash}.json", **details}
         if rejected:
             meta["rejected_attempts"] = rejected
+        meta_bytes = json.dumps(meta, ensure_ascii=False, sort_keys=True, allow_nan=False).encode("utf-8")
+        if require_end:
+            _atomic(pending / csv_path.name, csv_bytes)
+            _atomic(pending / meta_path.name, meta_bytes)
+            return _publish_pending(pending, csv_path, meta_path, cache_args)
         _atomic(csv_path, csv_bytes)
-        _atomic(meta_path, json.dumps(meta, ensure_ascii=False, sort_keys=True, allow_nan=False).encode("utf-8"))
+        _atomic(meta_path, meta_bytes)
         frame.attrs = {**meta, "source_path": str(csv_path)}
         return frame
