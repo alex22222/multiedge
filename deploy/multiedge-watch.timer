@@ -1,0 +1,12 @@
+[Unit]
+Description=Observe ANT after the NYSE daily data is complete
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 18:45:00 America/New_York
+OnCalendar=Mon..Fri *-*-* 19:15:00 America/New_York
+AccuracySec=30s
+Persistent=true
+Unit=multiedge-watch.service
+
+[Install]
+WantedBy=timers.target

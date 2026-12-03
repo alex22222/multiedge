@@ -1,0 +1,25 @@
+{
+  "watch_id": "ant-watch-only-v1",
+  "schema_version": 1,
+  "ticker": "ANT",
+  "company": "Anthropic, PBC",
+  "cik": "0002130357",
+  "listing_date": "2026-11-19",
+  "mode": "watch_only",
+  "trade_enabled": false,
+  "policy_version": "v2_daily_first_retest_observation_v1",
+  "minimum_net_rr": 3,
+  "fee_bps": 5,
+  "slippage_bps": 5,
+  "first_retest_max_sessions": 10,
+  "seed": {
+    "breakout_date": "2026-11-30",
+    "lower": 94.23999786376953,
+    "upper": 95.66000366210938,
+    "breakout_low": 95.66000366210938,
+    "target_reference": 115.0999984741211,
+    "source_raw_sha256": "0c9ef64f46cac4b08b4531d746e4701d06f60a1732feb843ddbb17ab30341df7",
+    "basis": "2026-12-04研究：IPO早期阻力与11/30突破K线，未确认MA共振"
+  },
+  "source_url": "https://www.nasdaq.com/newsroom/anthropic-marks-ipo-at-nasdaq"
+}

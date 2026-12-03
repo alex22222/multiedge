@@ -1,0 +1,29 @@
+[Unit]
+Description=ANT independent watch-only daily observations
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/var/lib/multiedge-watch/config.json
+
+[Service]
+Type=oneshot
+User=multiedge-watch
+Group=multiedge-watch
+WorkingDirectory=/opt/multiedge-watch/current
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=OMP_NUM_THREADS=1
+ExecStart=/opt/multiedge-watch/current/.venv/bin/python -m multiedge.watch_only check --state-dir /var/lib/multiedge-watch
+TimeoutStartSec=4min
+MemoryMax=128M
+CPUQuota=10%
+TasksMax=24
+Nice=15
+OOMScoreAdjust=500
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+InaccessiblePaths=/var/lib/multiedge /var/lib/multiedge-forward /var/lib/multiedge-forward-web /var/lib/multiedge-watch-acceptance
+ReadWritePaths=/var/lib/multiedge-watch
+RestrictSUIDSGID=true
+UMask=0077
