@@ -21,6 +21,7 @@ const views = {
   candidates: ['候选池', '查看规则判断、技术结构及待补证据。'],
   paper: ['模拟交易（Paper）', '前向观察和历史回放分别记账。'],
   experiments: ['指标实验', '用同一快照对照 RSI / MACD 与原始规则。'],
+  brainstorm: ['候选池回测', '回看候选池里有多少比例出现过冻结规则的 BUY。'],
   validation: ['数据与基准', '查看冻结参考值、验证回执及数据口径。'],
 };
 const edgeLabels = {
@@ -1376,8 +1377,42 @@ $('paper-account-select').addEventListener('change', async () => {
     setFormStatus('paper-account-status', error.message, true);
   }
 });
+async function renderBrainstorm() {
+  try {
+    const response = await fetch(new URL('brainstorm-report.json', document.baseURI), { cache: 'no-store' });
+    if (!response.ok) throw new Error('回测报告不存在');
+    const report = await response.json();
+    const scanned = (report.results || []).filter((row) => row.status === 'scanned');
+    const days = scanned.reduce((sum, row) => sum + row.scanned_days, 0);
+    const buys = scanned.reduce((sum, row) => sum + row.counts.BUY, 0);
+    const matched = scanned.filter((row) => row.counts.BUY > 0).length;
+    const rate = (value) => value == null ? '—' : `${(value * 100).toFixed(1)}%`;
+    $('brainstorm-window').textContent = scanned[0] ? `${scanned[0].start} – ${scanned[0].end}` : '无可用区间';
+    $('brainstorm-note').textContent = `候选池 ${report.expected || scanned.length} 只。${matched} 只在区间内出现过 BUY，占可回测股票 ${rate(scanned.length ? matched / scanned.length : null)}；BUY 共 ${buys} 个交易日，占 ${rate(days ? buys / days : null)}。当前候选页 ${report.snapshot?.as_of || '—'} 为 ${report.snapshot?.counts?.BUY ?? '—'} 个 BUY。`;
+    $('brainstorm-metrics').replaceChildren();
+    for (const [label, value, note] of [['出现过 BUY', `${matched} / ${scanned.length}`, rate(scanned.length ? matched / scanned.length : null)], ['BUY 交易日', `${buys} / ${days}`, rate(days ? buys / days : null)], ['当前快照', `${report.snapshot?.counts?.BUY ?? '—'} BUY`, report.snapshot?.as_of || '—']]) {
+      const card = node('article', 'metric-card');
+      card.append(node('span', '', label), node('strong', '', value), node('small', '', note));
+      $('brainstorm-metrics').append(card);
+    }
+    const rows = scanned.slice().sort((a, b) => b.counts.BUY - a.counts.BUY || a.ticker.localeCompare(b.ticker));
+    $('brainstorm-body').replaceChildren();
+    for (const row of rows) {
+      const tr = node('tr');
+      tr.append(node('td', '', row.ticker), node('td', '', `${row.start} – ${row.end}`), node('td', '', String(row.scanned_days)), node('td', '', String(row.counts.BUY)), node('td', '', String(row.counts.WATCH)), node('td', '', String(row.counts.NO)), node('td', '', rate(row.scanned_days ? row.counts.BUY / row.scanned_days : null)), node('td', '', row.buy_days.at(-1) || '—'));
+      $('brainstorm-body').append(tr);
+    }
+    $('brainstorm-empty').hidden = rows.length > 0;
+  } catch (error) {
+    $('brainstorm-note').textContent = error.message;
+    $('brainstorm-empty').hidden = false;
+    $('brainstorm-empty').textContent = '回测报告尚未读取。';
+  }
+}
+
 window.addEventListener('hashchange', showView);
 renderPaperFormPlan();
 renderExperimentMode();
 showView();
+renderBrainstorm();
 loadWorkspace();

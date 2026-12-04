@@ -24,6 +24,7 @@
         <a href="#candidates" data-view="candidates">候选池</a>
         <a href="#paper" data-view="paper">模拟交易</a>
         <a href="#experiments" data-view="experiments">指标实验</a>
+        <a href="#brainstorm" data-view="brainstorm">回测</a>
         <a href="#validation" data-view="validation">数据与基准</a>
       </nav>
     </header>
@@ -131,6 +132,11 @@
           <article class="panel table-panel"><div class="panel-heading"><h2>当前账户平仓</h2><span class="subtle-label" id="paper-trade-note">尚无完成交易</span></div><div class="table-scroll"><table><thead><tr><th scope="col">标的 / 数量</th><th scope="col">模拟买入</th><th scope="col">模拟卖出</th><th scope="col">出场止损 / 止盈</th><th scope="col">出场原因</th><th scope="col">买 / 卖费用</th><th scope="col">净损益</th></tr></thead><tbody id="paper-trades-body"></tbody></table></div><div class="empty-state" id="paper-trades-empty">当前账户尚无平仓记录。</div></article>
           <article class="panel table-panel"><div class="panel-heading"><h2>订单与成交记录</h2></div><div class="table-scroll"><table><thead><tr><th scope="col">时间</th><th scope="col">标的</th><th scope="col">动作 / 状态</th><th scope="col">数量 / 价格</th><th scope="col">记录说明</th></tr></thead><tbody id="paper-events-body"></tbody></table></div><div class="empty-state" id="paper-events-empty">尚无订单或成交记录。</div></article>
           <details class="panel disclosure"><summary>本账户的验证假设</summary><div id="paper-assumptions" class="muted-text">尚未选择账户。</div></details>
+        </section>
+
+        <section id="view-brainstorm" class="view" aria-label="候选池回测" hidden>
+          <article class="panel"><div class="panel-heading"><h2>候选池回测</h2><span class="subtle-label" id="brainstorm-window">正在读取</span></div><p class="muted-text" id="brainstorm-note">用冻结规则回看候选池。满 200 根日线后，只统计与 SPX 同一天都有行情的交易日。</p><p><a href="brainstorm-returns.html">打开含止盈止损和收益率的 HTML 报告</a></p><div class="metrics-grid" id="brainstorm-metrics"></div></article>
+          <article class="panel table-panel"><div class="table-scroll"><table><thead><tr><th scope="col">标的</th><th scope="col">回测区间</th><th scope="col">交易日</th><th scope="col">BUY</th><th scope="col">WATCH</th><th scope="col">NO</th><th scope="col">BUY 占比</th><th scope="col">最近 BUY</th></tr></thead><tbody id="brainstorm-body"></tbody></table></div><div class="empty-state" id="brainstorm-empty">正在读取回测。</div></article>
         </section>
 
         <section id="view-experiments" class="view" aria-label="指标实验" hidden>

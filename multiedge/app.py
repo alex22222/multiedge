@@ -99,7 +99,9 @@ def make_handler(data_dir="data", start=None, state_dir="state"):
             if u.path in ("/", "/index.html"):
                 self._send((static_dir / "index.html").read_text())
                 return
-            assets = {"/dashboard.css": "text/css; charset=utf-8", "/dashboard.js": "application/javascript; charset=utf-8"}
+            assets = {"/dashboard.css": "text/css; charset=utf-8", "/dashboard.js": "application/javascript; charset=utf-8",
+                      "/brainstorm-report.json": "application/json; charset=utf-8",
+                      "/brainstorm-returns.html": "text/html; charset=utf-8"}
             if u.path in assets:
                 self._send((static_dir / u.path[1:]).read_text(), assets[u.path])
                 return
