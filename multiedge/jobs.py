@@ -1,11 +1,16 @@
 """确定性研究任务入口。定时器运行数据与Paper流程，不自动调参。"""
 import argparse
 import json
-import os
 from pathlib import Path
 
+from .cache_files import atomic_write
 from .dashboard import STRUCTURAL_V2, ResearchService, latest_complete_date
-from .research import ResearchStore, attach_sector_context, build_local_run, build_multica_run, clean, digest, utc_now
+from .research import (ResearchStore, attach_sector_context, build_local_run, build_multica_run,
+                       clean, digest, require_complete_scan, utc_now)
+
+
+def _write_receipt(path, receipt):
+    atomic_write(path, json.dumps(clean(receipt), ensure_ascii=False, allow_nan=False).encode("utf-8"))
 
 
 def seed(data_dir, state_dir):
@@ -46,12 +51,12 @@ def daily(data_dir, state_dir, universe_path=None, provider="yahoo"):
     attach_sector_context(run)
     run["run_id"] = "daily-" + digest({k: v for k, v in run.items() if k not in ("run_id", "imported_at")})[:16]
     run = store.save_run(run)
-    if run["counts"]["ERROR"]:
-        raise RuntimeError(f"扫描包含 {run['counts']['ERROR']} 个失败标的，见快照 {run['run_id']}")
+    require_complete_scan(run, as_of)
     account = service.paper(run["run_id"], mode="forward", exit_mode="structural", strategy_version=STRUCTURAL_V2)
     automatic_id = account["account_id"]
     for account in store.papers():
         if (account["mode"] == "forward" and account["account_id"] != automatic_id and not account.get("automation_disabled")
+                and not any((account.get("config") or {}).get(key) for key in ("portfolio_policy", "review_policy"))
                 and account.get("provider_id") == run["data_snapshot"]["provider_id"]
                 and account.get("engine_revision") == run.get("engine_revision")):
             # Legacy automatic structural accounts finish their already saved
@@ -66,10 +71,7 @@ def daily(data_dir, state_dir, universe_path=None, provider="yahoo"):
                                             (("initial_cash", 100000), ("risk_fraction", .0035), ("fee_bps", 5), ("slippage_bps", 5))))
             service.paper(run["run_id"], **cfg, enroll_new=not legacy_default_daily)
     monitor = service.monitor_paper(reconcile=True)
-    path = Path(state_dir) / "last-paper-monitor.json"
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(clean(monitor), ensure_ascii=False, allow_nan=False))
-    os.replace(temporary, path)
+    _write_receipt(Path(state_dir) / "last-paper-monitor.json", monitor)
     return {"run_id": run["run_id"], "as_of": run["as_of"], "counts": run["counts"]}
 
 
@@ -100,18 +102,14 @@ def main():
             result = ResearchService(args.data_dir, args.state_dir).state()
         if args.command != "status":
             path = Path(args.state_dir) / ("last-paper-monitor.json" if args.command == "monitor" else "last-job.json")
-            temp = path.with_suffix(".tmp")
             receipt = ({**result, "command": args.command, "observed_at": utc_now()} if args.command == "monitor"
                        else {"status": "completed", "command": args.command, "observed_at": utc_now(), "result": result})
-            temp.write_text(json.dumps(clean(receipt), ensure_ascii=False, allow_nan=False))
-            os.replace(temp, path)
+            _write_receipt(path, receipt)
         print(json.dumps(clean(result), ensure_ascii=False, allow_nan=False))
     except (ValueError, RuntimeError, OSError) as error:
         failure = {"status": "failed", "command": args.command, "observed_at": utc_now(), "error": str(error)}
         path = Path(args.state_dir) / ("last-paper-monitor.json" if args.command == "monitor" else "last-job.json")
-        temp = path.with_suffix(".tmp")
-        temp.write_text(json.dumps(failure, ensure_ascii=False))
-        os.replace(temp, path)
+        _write_receipt(path, failure)
         print(json.dumps(failure, ensure_ascii=False))
         raise SystemExit(1)
 

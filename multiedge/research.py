@@ -7,15 +7,19 @@ import re
 import sqlite3
 from collections import Counter, defaultdict
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from time import monotonic
 
 from .config import Config
 from .data import fetch_daily_chunked, load_cached_daily, load_daily
 from .engine import analyze
+from .forward_calendar import session_on_or_before
+from .market import cached_yahoo_daily, fetch_yahoo_daily, is_yahoo_cache
 
 
 BASELINE_REVISION = "d768ee5457d945a8de274e834114229516268645"
+PRICE_START = "2023-06-01"
 SYMBOL = re.compile(r"^[A-Z][A-Z0-9.\-]{0,11}$")
 
 
@@ -91,10 +95,20 @@ def finish_run(run):
             raise ValueError("未知判定")
     counts = Counter(r["verdict"] for r in run["results"])
     run["counts"] = {k: counts[k] for k in ("BUY", "WATCH", "NO", "ERROR", "MISSING")}
-    run["result_count"] = len(run["results"]) - counts["MISSING"]
+    run["result_count"] = len(run["results"]) - counts["MISSING"] - counts["ERROR"]
     run["expected_count"] = run.get("expected_count", len(run["results"]))
     run["coverage"] = "complete" if run["result_count"] == run["expected_count"] else "partial"
     return clean(run)
+
+
+def require_complete_scan(run, requested_as_of=None):
+    """Keep fallback/partial scans visible without feeding new Paper candidates."""
+    requested = requested_as_of or run.get("requested_as_of") or run["as_of"]
+    if run["as_of"] != requested:
+        raise ValueError(f"请求截至 {requested}，扫描实际截至 {run['as_of']}，不能登记前向候选")
+    failures = sum(row["verdict"] in ("ERROR", "MISSING") for row in run["results"])
+    if failures or run.get("coverage") == "partial" or run.get("status") in ("partial", "failed"):
+        raise ValueError(f"扫描不完整（{failures} 个失败/缺失标的），见快照 {run['run_id']}")
 
 
 class ResearchStore:
@@ -148,8 +162,10 @@ class ResearchStore:
             pass
         return self._save("run", run["run_id"], run)
 
-    def get_run(self, run_id):
+    def get_run(self, run_id, *, include_evidence=True):
         run = self._get("run", run_id)
+        if not include_evidence:
+            return run
         for row in run["results"]:
             for layer in ("cognitive", "intuitive"):
                 try:
@@ -189,6 +205,51 @@ class ResearchStore:
 
     def get_paper(self, account_id):
         return self._get("paper", account_id)
+
+    def save_agent_snapshot(self, source, rule_set, decisions, cards, *, mra=None):
+        """Commit the snapshot and its immutable records together."""
+        records = [("agent_rules", rule_set["version"], rule_set)]
+        records.extend(("agent_decision", d["decision_id"], d) for d in decisions)
+        records.extend(("agent_card", c["revision"], c) for c in cards)
+        index = {"schema_version": 1, "source": source, "rule_version": rule_set["version"],
+                 "decision_ids": [d["decision_id"] for d in decisions],
+                 "card_revisions": [c["revision"] for c in cards]}
+        if mra is not None:
+            index["mra"] = mra
+        snapshot_id = digest(index)
+        records.append(("agent_snapshot", snapshot_id, index))
+        with self._db() as db:
+            now = utc_now()
+            for kind, key, value in records:
+                payload = encoded(value)
+                result = db.execute("INSERT INTO records VALUES (?,?,?,?) ON CONFLICT(kind,id) DO NOTHING",
+                                    (kind, key, payload, now))
+                if result.rowcount == 0:
+                    old = db.execute("SELECT payload FROM records WHERE kind=? AND id=?", (kind, key)).fetchone()
+                    if old[0] != payload:
+                        raise ValueError(f"Agent 记录 {kind}:{key} 已存在不同内容")
+        return snapshot_id
+
+    def get_agent_snapshot(self, snapshot_id):
+        with self._db() as db:
+            row = db.execute("SELECT payload, created_at FROM records WHERE kind='agent_snapshot' AND id=?",
+                             (snapshot_id,)).fetchone()
+            if row is None:
+                raise KeyError(f"未找到 Agent 快照 {snapshot_id}")
+            index, recorded_at = json.loads(row[0]), row[1]
+
+            def read_many(kind, keys):
+                rows = db.execute("SELECT id,payload FROM records WHERE kind=? "
+                                  "AND id IN (SELECT value FROM json_each(?))", (kind, encoded(keys)))
+                found = {key: json.loads(payload) for key, payload in rows}
+                return [found[key] for key in keys]
+
+            return {"snapshot_id": snapshot_id, "schema_version": index["schema_version"],
+                    "recorded_at": recorded_at, "source": index["source"],
+                    "rule_set": read_many("agent_rules", [index["rule_version"]])[0],
+                    "decisions": read_many("agent_decision", index["decision_ids"]),
+                    "trade_cards": read_many("agent_card", index["card_revisions"]),
+                    **({"mra": index["mra"]} if "mra" in index else {})}
 
     def save_evidence(self, run_id, ticker, layer, value):
         if layer not in ("cognitive", "intuitive"):
@@ -297,33 +358,43 @@ def build_multica_run(folder):
     return run
 
 
-def load_prices(ticker, as_of, data_dir, allow_download=False, start="2023-06-01"):
+def load_prices(ticker, as_of, data_dir, allow_download=False, start=PRICE_START, *, deadline=None):
     validate_ticker(ticker)
-    datetime.strptime(as_of, "%Y-%m-%d")
-    frame = load_cached_daily(ticker, start, as_of, str(data_dir))
-    if frame is None:
+    required_day = session_on_or_before(date.fromisoformat(as_of)).isoformat()
+    if is_yahoo_cache(data_dir):
+        candidates = []
+        for candidate in cached_yahoo_daily(ticker, data_dir, preferred=(start, as_of), min_end=required_day):
+            if candidate.index[-1].date().isoformat() < required_day:
+                continue
+            sliced = candidate.loc[:as_of].copy()
+            if (candidate.attrs["request_start"], candidate.attrs["request_end"]) == (start, as_of):
+                return sliced
+            if len(sliced) >= 60 or (not sliced.empty
+                                    and sliced.index[0].date() <= date.fromisoformat(start) + timedelta(days=7)):
+                candidates.append(sliced)
+        if candidates:
+            return max(candidates, key=len)
+    else:
+        frame = load_cached_daily(ticker, start, as_of, data_dir)
+        if frame is not None:
+            return frame
+        if allow_download:
+            return fetch_daily_chunked(ticker, start, as_of, data_dir, deadline=deadline)
         # 导入的真实快照可能从2025年起；指标只要求足够的真实历史，不要求文件名固定起点。
         candidates = []
         for path in sorted(Path(data_dir).glob(f"{ticker}_*.csv")):
-            candidate = load_daily(path)
-            if not candidate.empty and candidate.index[-1].date().isoformat() >= as_of:
+            try:
+                candidate = load_daily(path)
+            except (ValueError, OSError):
+                continue
+            if candidate.index[-1].date().isoformat() >= required_day:
                 candidate = candidate.loc[:as_of].copy()
                 if len(candidate) >= 60:
                     candidate.attrs["source_path"] = str(path)
                     candidates.append(candidate)
         if candidates:
-            frame = max(candidates, key=len)
-    if frame is None and allow_download:
-        frame = fetch_daily_chunked(ticker, start, as_of, str(data_dir))
-    if frame is None or frame.empty:
-        raise ValueError(f"{ticker} 缺少覆盖 {as_of} 的行情快照")
-    source_path = frame.attrs.get("source_path")
-    meta_path = Path(source_path).with_suffix(".meta.json") if source_path else None
-    if meta_path and meta_path.exists():
-        from .market import fetch_yahoo_daily
-        meta = json.loads(meta_path.read_text())
-        frame = fetch_yahoo_daily(ticker, meta["request_start"], meta["request_end"], data_dir)
-    return frame.loc[:as_of].copy()
+            return max(candidates, key=len)
+    raise ValueError(f"{ticker} 缺少覆盖 {as_of} 的行情快照")
 
 
 def build_local_run(tickers, as_of, data_dir="data", allow_download=False, source="本地冻结规则复跑", provider="marketwatch"):
@@ -332,11 +403,15 @@ def build_local_run(tickers, as_of, data_dir="data", allow_download=False, sourc
         raise ValueError("未知行情源")
     if not tickers:
         raise ValueError("股票池不能为空")
-    def prices(ticker):
+    # Leave headroom for persistence and paired enrollment in the 20-minute runner.
+    deadline = monotonic() + 15 * 60
+
+    def prices(ticker, reference=None):
         if provider == "yahoo":
-            from .market import fetch_yahoo_daily
-            return fetch_yahoo_daily(ticker, "2023-06-01", as_of, Path(data_dir) / "yahoo")
-        return load_prices(ticker, as_of, data_dir, allow_download)
+            return fetch_yahoo_daily(ticker, PRICE_START, as_of, Path(data_dir) / "yahoo",
+                                     require_complete=True, reference=reference, deadline=deadline)
+        return load_prices(ticker, as_of, data_dir, allow_download, deadline=deadline)
+
     results, hashes, ranges = [], {}, {}
     spx = prices("SPX")
     if (datetime.strptime(as_of, "%Y-%m-%d").date() - spx.index[-1].date()).days > 4:
@@ -344,7 +419,9 @@ def build_local_run(tickers, as_of, data_dir="data", allow_download=False, sourc
     for ticker in tickers:
         validate_ticker(ticker)
         try:
-            df = prices(ticker)
+            df = prices(ticker, spx.index)
+            if provider == "marketwatch" and allow_download and not spx.index.difference(df.index).empty:
+                raise ValueError("个股在 SPX 的日线窗口内缺少行情，停止计算")
             r = analyze(df, spx, ticker, as_of, with_chart=True).to_dict()
             if r["as_of"] != str(spx.index[-1].date()):
                 raise ValueError("个股与指数最新交易日不一致，不能用陈旧行情筛选")
@@ -364,5 +441,7 @@ def build_local_run(tickers, as_of, data_dir="data", allow_download=False, sourc
                              "hashes": hashes, "ranges": ranges, "price_files_available": True},
            "notes": ["历史回看复跑，不代表前向 Paper 记录。", "价格未复权，不含分红/拆股总回报会计。"], "results": results}
     run = finish_run(run)
+    if run["coverage"] == "partial":
+        run["status"] = "partial"
     run["run_id"] = f"local-{actual}-{digest({k: v for k, v in run.items() if k != 'imported_at'})[:12]}"
     return run

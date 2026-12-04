@@ -8,7 +8,7 @@ import html
 from pathlib import Path
 
 from .config import Config
-from .data import fetch_daily, load_daily
+from .data import fetch_daily_chunked
 from .engine import analyze
 
 SVG_FONT = "'Noto Sans CJK SC','Microsoft YaHei',sans-serif"
@@ -231,19 +231,12 @@ LONG_START = "2023-06-01"   # 长历史起点：保证 200MA 覆盖 130 根图�
 def render_report(ticker, as_of, cfg=None, data_dir="data", start=None):
     cfg = cfg or Config()
     start = start or LONG_START
-    safe = ticker.upper().replace("^", "")
-    p1 = Path(data_dir) / f"{safe}_{start}_{as_of}.csv"
-    p2 = Path(data_dir) / f"SPX_{start}_{as_of}.csv"
-    from .data import fetch_daily_chunked
+    df = fetch_daily_chunked(ticker, start, as_of, data_dir)
+    spx = fetch_daily_chunked("SPX", start, as_of, data_dir)
     need = cfg.ma200_period + 130   # 200MA 覆盖 130 根图表窗口所需的最少数据
-    if p1.exists() and p2.exists():
-        df, spx = load_daily(p1), load_daily(p2)
-        if len(df) < need or len(spx) < need:   # 旧短缓存不再使用
-            df = fetch_daily_chunked(ticker, LONG_START, as_of, data_dir)
-            spx = fetch_daily_chunked("SPX", LONG_START, as_of, data_dir)
-    else:
-        df = fetch_daily_chunked(ticker, start, as_of, data_dir)
-        spx = fetch_daily_chunked("SPX", start, as_of, data_dir)
+    if start > LONG_START and min(len(df), len(spx)) < need:
+        df = fetch_daily_chunked(ticker, LONG_START, as_of, data_dir)
+        spx = fetch_daily_chunked("SPX", LONG_START, as_of, data_dir)
     r = analyze(df, spx, ticker, as_of, cfg, with_chart=True)
     return render_snapshot(r, cfg)
 

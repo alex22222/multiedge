@@ -6,17 +6,22 @@ import math
 from dataclasses import fields
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from zoneinfo import ZoneInfo
+from time import monotonic
 
 import pandas as pd
 
-from .data import load_daily
 from .config import Config
+from .data import load_daily
 from .engine import Report
 from .experiments import ExperimentConfig, evaluate_experiment
+from .forward_calendar import NY, REGULAR_OPEN, scan_cutoff, session_close
+from .holding_review import normalize_review_policy
+from .market import cached_yahoo_daily, fetch_yahoo_daily, is_yahoo_cache
 from .paper import run_paper
+from .portfolio_risk import normalize_policy
 from .report import render_snapshot
-from .research import BASELINE_REVISION, ResearchStore, digest, load_prices, utc_now, validate_ticker
+from .research import (BASELINE_REVISION, PRICE_START, ResearchStore, digest, load_prices,
+                       require_complete_scan, utc_now, validate_ticker)
 from .trailing import POLICY, POLICY_VERSION, build_stop_update
 
 
@@ -39,7 +44,18 @@ def _intraday_config(config):
         result.update({k: config[k] for k in ("stop_loss_pct", "take_profit_pct")})
     if config.get("strategy_version"):
         result["strategy_version"] = config["strategy_version"]
+    if config.get("portfolio_policy"):
+        result["portfolio_policy"] = config["portfolio_policy"]
+    if config.get("review_policy"):
+        result["review_policy"] = config["review_policy"]
     return result
+
+
+def _paper_account_id(config, provider_id, engine_revision, run_id=None):
+    scope = {"config": config, "provider_id": provider_id, "engine_revision": engine_revision}
+    profile = config.get("profile_id") or "baseline"
+    identifier = f"{config['mode']}-{profile}-{digest(scope)[:10]}"
+    return f"{identifier}-{run_id}" if config["mode"] == "replay" else identifier
 
 
 def _structural_plan(run, report):
@@ -57,36 +73,31 @@ def _structural_plan(run, report):
 
 
 def latest_complete_date(now=None):
-    """完整日线截止：纽约16:30后才允许当日；交易所假日由实际SPX快照再核验。"""
-    now = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo("America/New_York"))
-    day = now.date()
-    if (now.hour, now.minute) < (16, 30):
-        day -= timedelta(days=1)
-    while day.weekday() >= 5:
-        day -= timedelta(days=1)
-    return day.isoformat()
+    """最近可用的计划交易日；实际覆盖仍须由行情核验。"""
+    return scan_cutoff(now or datetime.now(timezone.utc)).isoformat()
 
 
 def cached_frames(tickers, data_dir):
     frames = {}
+    yahoo = is_yahoo_cache(data_dir)
     for ticker in sorted(set(tickers) | {"SPX"}):
         validate_ticker(ticker)
         candidates = []
         splits = {}
         manifests = []
-        for path in sorted(Path(data_dir).glob(f"{ticker}_*.csv")):
-            meta_path = path.with_suffix(".meta.json")
-            if meta_path.exists():
-                from .market import fetch_yahoo_daily
-                meta = json.loads(meta_path.read_text())
-                df = fetch_yahoo_daily(ticker, meta["request_start"], meta["request_end"], data_dir)
+        if yahoo:
+            for df in cached_yahoo_daily(ticker, data_dir):
+                meta = df.attrs
                 manifests.append({k: meta[k] for k in ("csv_sha256", "raw_sha256", "request_start", "request_end")})
                 for event in meta.get("events", {}).get("splits", []):
                     splits[event["date"]] = event
-            else:
-                df = load_daily(path)
-            if not df.empty:
                 candidates.append(df)
+        else:
+            for path in sorted(Path(data_dir).glob(f"{ticker}_*.csv")):
+                try:
+                    candidates.append(load_daily(path))
+                except (ValueError, OSError):
+                    continue
         if candidates:
             # 同源缓存按结束日/长度排序，重叠日期采用较新快照，保留旧文件独有历史。
             candidates.sort(key=lambda df: (df.index[-1], len(df)))
@@ -178,21 +189,23 @@ class ResearchService:
         """完整日线用于持仓管理；独立于当日是否仍为BUY。"""
         cutoff = latest_complete_date(now)
         frames, errors = {}, {}
+        deadline = monotonic() + 45
         for ticker in ["SPX", *sorted(set(tickers) - {"SPX"})]:
             try:
+                if ticker != "SPX" and "SPX" not in frames:
+                    raise ValueError(f"缺少可核验的 SPX 日线：{errors['SPX']}")
                 if provider == "yahoo":
-                    from .market import fetch_yahoo_daily
-                    frame = fetch_yahoo_daily(ticker, "2023-06-01", cutoff, self.data_dir / "yahoo")
+                    reference = frames["SPX"].index if ticker != "SPX" else None
+                    frame = fetch_yahoo_daily(ticker, PRICE_START, cutoff, self.data_dir / "yahoo",
+                                              require_complete=True, reference=reference, deadline=deadline)
                     meta = frame.attrs
                     frame.attrs = {**meta, "splits": meta.get("events", {}).get("splits", []),
                                    "snapshots": [{k: meta[k] for k in ("raw_sha256", "csv_sha256", "request_start", "request_end", "retrieved_at")}]}
                 else:
-                    frame = load_prices(ticker, cutoff, self.data_dir, allow_download=True)
+                    frame = load_prices(ticker, cutoff, self.data_dir, allow_download=True, deadline=deadline)
                 frame = frame.loc[:cutoff].copy()
-                if frame.empty or (datetime.fromisoformat(cutoff).date() - frame.index[-1].date()).days > 4:
-                    raise ValueError("完整日线缺失或陈旧超过4日")
-                if ticker != "SPX" and ("SPX" not in frames or frame.index[-1] != frames["SPX"].index[-1]):
-                    raise ValueError("持仓日线与大盘截止日不一致")
+                if frame.empty or frame.index[-1].date().isoformat() != cutoff:
+                    raise ValueError(f"完整日线未覆盖 {cutoff}")
                 if ticker != "SPX" and not frames["SPX"].index[-21:].difference(frame.index).empty:
                     raise ValueError("持仓日线缺少最近21个大盘交易日中的行情")
                 frames[ticker] = frame
@@ -200,21 +213,28 @@ class ResearchService:
                 errors[ticker] = str(error)
         return frames, errors
 
-    def monitor_paper(self, now=None, reconcile=False):
+    def monitor_paper(self, now=None, reconcile=False, *, account_id=None, account_ids=None, observe_reference=False):
         """只检查已登记的Paper订单/持仓；网络抓取在账本锁外进行。"""
         from .intraday import apply_intraday, fetch_yahoo_intraday
         wall_clock = now is None
         now = now or datetime.now(timezone.utc)
-        if now.tzinfo is None:
+        if now.utcoffset() is None:
             raise ValueError("盘中检查时间必须带时区")
-        local = now.astimezone(ZoneInfo("America/New_York"))
+        local = now.astimezone(NY)
+        if account_id is not None and account_ids is not None:
+            raise ValueError("只接受一种 Paper 账户选择方式")
+        selected = {account_id} if account_id is not None else None if account_ids is None else set(account_ids)
         accounts = [a for a in self.store.papers() if a.get("execution_model") == "intraday_5m" and not a.get("automation_disabled")
+                    and (a["account_id"] in selected if selected is not None
+                         else not any((a.get("config") or {}).get(key) for key in ("portfolio_policy", "review_policy")))
                     and (a.get("positions") or any(o["status"] == "pending" for o in a.get("orders", [])))]
         receipt = {"last_checked_at": now.isoformat(), "execution_model": "intraday_5m", "accounts": [], "errors": {}}
-        if not accounts:
+        if not accounts and not observe_reference:
             return {**receipt, "status": "no_active_orders"}
-        minute = local.hour * 60 + local.minute
-        if local.weekday() >= 5 or minute < 9 * 60 + 30 or (not reconcile and minute > 16 * 60 + 5):
+        closing = session_close(local.date())
+        minute = local.replace(second=0, microsecond=0)
+        if (closing is None or local.time() < REGULAR_OPEN
+                or not reconcile and minute > datetime.combine(local.date(), closing, NY) + timedelta(minutes=5)):
             return {**receipt, "status": "market_closed"}
         tickers = {p["ticker"] for a in accounts for p in a.get("positions", [])}
         tickers |= {o["ticker"] for a in accounts for o in a.get("orders", []) if o["status"] == "pending"}
@@ -230,19 +250,24 @@ class ResearchService:
         if wall_clock:
             now = datetime.now(timezone.utc)
             receipt["last_checked_at"] = now.isoformat()
-            local = now.astimezone(ZoneInfo("America/New_York"))
+            local = now.astimezone(NY)
+        if observe_reference:
+            receipt["reference_source"] = quotes["sources"].get("SPX")
+            receipt["reference_bars"] = quotes["bars"].get("SPX", [])
         if daily_sources:
             cutoff = latest_complete_date(now)
-            completed_sessions = [datetime.fromisoformat(b["session_start"]).astimezone(ZoneInfo("America/New_York")).date().isoformat()
+            completed_sessions = [datetime.fromisoformat(b["session_start"]).astimezone(NY).date().isoformat()
                                   for b in quotes["bars"].get("SPX", [])
                                   if datetime.fromisoformat(b["session_end"]) <= now
-                                  and datetime.fromisoformat(b["session_start"]).astimezone(ZoneInfo("America/New_York")).date().isoformat() <= cutoff]
+                                  and datetime.fromisoformat(b["session_start"]).astimezone(NY).date().isoformat() <= cutoff]
             expected_day = max(completed_sessions) if completed_sessions else None
             for frames, frame_errors in daily_sources.values():
                 reference = frames.get("SPX")
                 if expected_day and reference is not None and str(reference.index[-1].date()) != expected_day:
                     frame_errors["SPX"] = f"完整日线未覆盖已核验的最新交易日 {expected_day}"
-        receipt["errors"] = quotes["errors"]
+        receipt["errors"] = dict(quotes["errors"])
+        if observe_reference and (not receipt["reference_bars"] or (receipt["reference_source"] or {}).get("stale")):
+            receipt["errors"].setdefault("SPX", "尚未取得新鲜、完整的5分钟基准行情")
         with (self.store.root / "paper.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             for summary in accounts:
@@ -336,17 +361,22 @@ class ResearchService:
                 self.store.save_paper(account)
                 receipt["accounts"].append({"account_id": account["account_id"], "positions": len(account["positions"]),
                                             "trades": len(account["trades"]), "status": account["monitor"]["status"]})
-        receipt["status"] = "partial" if any(a["status"] in ("data_error", "trailing_error") for a in receipt["accounts"]) else "completed"
+        receipt["status"] = ("partial" if receipt["errors"] or any(a["status"] in ("data_error", "trailing_error")
+                            for a in receipt["accounts"]) else "completed")
         return receipt
 
     def paper(self, run_id, mode="replay", initial_cash=100000, risk_fraction=.0035, fee_bps=5, slippage_bps=5, profile_id=None,
               exit_mode="structural", stop_loss_pct=None, take_profit_pct=None, execution_model=None, strategy_version=None,
-              enroll_new=True):
+              enroll_new=True, portfolio_policy=None, review_policy=None, *, registration_at=None):
         if not isinstance(enroll_new, bool):
             raise ValueError("新增候选开关必须为布尔值")
+        if registration_at is not None and (not isinstance(registration_at, datetime) or registration_at.utcoffset() is None):
+            raise ValueError("共用登记时间必须是内部生成的带时区时间")
         run = self.store.get_run(run_id)
         if mode == "forward" and run["as_of"] > latest_complete_date():
             raise ValueError("信号日期晚于最近完整交易日")
+        if mode == "forward" and enroll_new:
+            require_complete_scan(run)
         config = {"mode": mode, "initial_cash": initial_cash, "risk_fraction": risk_fraction, "fee_bps": fee_bps, "slippage_bps": slippage_bps, "profile_id": profile_id}
         if exit_mode not in ("structural", "fixed_percent"):
             raise ValueError("未知Paper出场方案")
@@ -368,6 +398,14 @@ class ResearchService:
             if mode != "forward" or exit_mode != "structural" or execution_model != "intraday_5m":
                 raise ValueError("v2版本仅支持独立的前向结构盘中Paper")
             config["strategy_version"] = strategy_version
+        if portfolio_policy is not None:
+            if strategy_version != STRUCTURAL_V2:
+                raise ValueError("组合风险政策需要独立的结构回踩 v2 Paper 账户")
+            config["portfolio_policy"] = normalize_policy(portfolio_policy)
+        if review_policy is not None:
+            if strategy_version != STRUCTURAL_V2:
+                raise ValueError("复盘政策需要独立的结构回踩 v2 Paper 账户")
+            config["review_policy"] = normalize_review_policy(review_policy)
         if execution_model == "intraday_5m":
             config["execution_model"] = execution_model
             if exit_mode == "structural":
@@ -388,10 +426,8 @@ class ResearchService:
             selected = {r["ticker"] for r in run["results"] if r["verdict"] == "BUY"} if enroll_new else set()
             if profile_id and enroll_new:
                 selected = {r["ticker"] for r in self.experiment(run_id, profile_id)["results"] if r["verdict"] == "BUY"}
-            scope = {"config": config, "provider_id": run.get("data_snapshot", {}).get("provider_id", "marketwatch"), "engine_revision": run.get("engine_revision")}
-            account_id = f"{mode}-{'baseline' if not profile_id else profile_id}-{digest(scope)[:10]}"
-            if mode == "replay":
-                account_id += f"-{run_id}"
+            provider_id = run.get("data_snapshot", {}).get("provider_id", "marketwatch")
+            account_id = _paper_account_id(config, provider_id, run.get("engine_revision"), run_id)
             old = None
             if mode == "forward":
                 try:
@@ -403,12 +439,13 @@ class ResearchService:
             observations = {o["signal_id"]: o["observed_at"] for o in (old or {}).get("orders", [])}
             saved_orders = {o["signal_id"]: o for o in (old or {}).get("orders", [])}
             profile_time = self.store.get_profile(profile_id)["created_at"] if profile_id else run["imported_at"]
-            first_seen = max((run["imported_at"], profile_time, utc_now()), key=lambda s: datetime.fromisoformat(s.replace("Z", "+00:00")))
+            first_seen = max((run["imported_at"], profile_time, registration_at.isoformat() if registration_at else utc_now()),
+                             key=lambda s: datetime.fromisoformat(s.replace("Z", "+00:00")))
             signals = []
             for row in run["results"]:
                 if row["ticker"] not in selected or not row.get("report"):
                     continue
-                signal_id = (f"{scope['provider_id']}:{run.get('engine_revision') or 'imported'}:{profile_id or 'baseline'}:{run['as_of']}:{row['ticker']}"
+                signal_id = (f"{provider_id}:{run.get('engine_revision') or 'imported'}:{profile_id or 'baseline'}:{run['as_of']}:{row['ticker']}"
                              if mode == "forward" else f"{run_id}:{profile_id or 'baseline'}:{row['ticker']}")
                 if strategy_version:
                     signal_id += f":{strategy_version}"
@@ -461,11 +498,11 @@ class ResearchService:
                                         state=old["state"] if old else None, started_at=first_seen if old is None else None,
                                         trailing_policy=policy)
                 result.update({"account_id": account_id, "run_id": run_id, "profile_id": profile_id, "source": run["source"],
-                               "updated_at": utc_now(), "config": config, "automatic": True,
+                               "updated_at": utc_now(), "config": config, "automatic": portfolio_policy is None and review_policy is None,
                                "validation_status": "forward_paper", "exit_mode": exit_mode,
                                "planned_stop_pct": stop_loss_pct, "planned_target_pct": take_profit_pct,
                                "planned_rr": take_profit_pct / stop_loss_pct if exit_mode == "fixed_percent" else None,
-                               "provider_id": scope["provider_id"], "engine_revision": run.get("engine_revision"),
+                               "provider_id": provider_id, "engine_revision": run.get("engine_revision"),
                                "signal_price_basis": run.get("data_snapshot", {}).get("price_basis"),
                                "price_basis": ("Yahoo完整5分钟OHLC；结构价位来自信号日冻结报告" if exit_mode == "structural"
                                                else "Yahoo完整5分钟OHLC；按实际模拟成交价冻结止损/止盈"),

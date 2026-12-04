@@ -66,6 +66,15 @@ def test_distinct_provenance_has_distinct_run_identity(tmp_path):
     store.save_run(b)
 
 
+def test_historical_fallback_remains_replayable_but_cannot_enroll_forward_candidates(tmp_path):
+    service = ResearchService(DATA, tmp_path)
+    run = service.store.save_run(build_local_run(["GOOGL"], "2025-08-02", DATA))
+    assert run["requested_as_of"] == "2025-08-02" and run["as_of"] == "2025-08-01"
+    with pytest.raises(ValueError, match="扫描实际截至 2025-08-01"):
+        service.paper(run["run_id"], mode="forward")
+    assert service.paper(run["run_id"], mode="replay")["mode"] == "replay"
+
+
 def test_new_forward_account_cannot_fill_old_saved_signal(tmp_path, monkeypatch):
     service = ResearchService(DATA, tmp_path)
     run = build_local_run(["GOOGL"], "2025-08-01", DATA)

@@ -1,13 +1,32 @@
 """日任务推进全部已登记账户，保留各自的资金与费用配置。"""
+from collections import Counter
 import json
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+import pytest
 
 from multiedge.dashboard import ResearchService
 from multiedge.jobs import daily, main
-from multiedge.research import build_local_run
+from multiedge.research import build_local_run, load_prices
+from tests.test_market import daily_payload, response
 
 
 DATA = Path(__file__).resolve().parent.parent / "data"
+
+
+def archived_yahoo_prices(day):
+    benchmark = load_prices("SPX", day, DATA)
+    stock = load_prices("GOOGL", day, DATA).loc[benchmark.index]
+    return {"^GSPC": benchmark.assign(Volume=0), "GOOGL": stock, "ZZZ": stock}
+
+
+def yahoo_response_for(frame, symbol):
+    value = daily_payload(frame.index.strftime("%Y-%m-%d"), symbol=symbol)
+    value["chart"]["result"][0]["indicators"]["quote"] = [
+        {column.lower(): frame[column].tolist() for column in ("Open", "High", "Low", "Close", "Volume")}
+    ]
+    return response(value)
 
 
 def test_daily_advances_nondefault_baseline_paper_account(tmp_path, monkeypatch):
@@ -125,3 +144,64 @@ def test_monitor_cli_preserves_partial_status_in_receipt(tmp_path, monkeypatch):
     receipt = json.loads((tmp_path / "last-paper-monitor.json").read_text())
     assert receipt["status"] == "partial" and receipt["errors"]["SPX"] == "offline"
     assert receipt["command"] == "monitor"
+
+
+def test_daily_cli_recovers_stale_benchmark_then_partial_stock_without_enrolling(tmp_path, monkeypatch):
+    day = "2025-08-01"
+    data, state = tmp_path / "prices", tmp_path / "state"
+    universe = tmp_path / "universe.json"
+    universe.write_text(json.dumps(["GOOGL", "ZZZ"]))
+    args = ["multiedge.jobs", "daily", "--state-dir", str(state), "--data-dir", str(data),
+            "--universe", str(universe)]
+    monkeypatch.setattr("sys.argv", args)
+    monkeypatch.setattr("multiedge.jobs.latest_complete_date", lambda: day)
+    monkeypatch.setattr("multiedge.dashboard.latest_complete_date", lambda: day)
+    monkeypatch.setattr(ResearchService, "monitor_paper", lambda *a, **k: {"status": "no_active_orders"})
+
+    frames, attempts = archived_yahoo_prices(day), Counter()
+
+    def provider(request, **kwargs):
+        symbol = unquote(urlsplit(request.full_url).path.rsplit("/", 1)[-1])
+        attempts[symbol] += 1
+        frame = frames[symbol]
+        if attempts[symbol] == 1 and symbol == "^GSPC":
+            frame = frame.iloc[:-1]
+        if attempts[symbol] == 1 and symbol == "GOOGL":
+            frame = frame.drop("2025-07-30")
+        return yahoo_response_for(frame, symbol)
+
+    monkeypatch.setattr("urllib.request.urlopen", provider)
+    service = ResearchService(data, state)
+    receipt = state / "last-job.json"
+
+    with pytest.raises(SystemExit) as stopped:
+        main()
+    assert stopped.value.code == 1
+    result = json.loads(receipt.read_text())
+    assert result["status"] == "failed" and "2025-07-31" in result["error"]
+    assert not service.store.runs() and not service.store.papers()
+    assert attempts == {"^GSPC": 1}
+
+    with pytest.raises(SystemExit):
+        main()
+    assert json.loads(receipt.read_text())["status"] == "failed"
+    partial, = service.store.runs()
+    assert partial["status"] == partial["coverage"] == "partial"
+    assert partial["counts"]["ERROR"] == partial["counts"]["BUY"] == partial["result_count"] == 1
+    bad = service.stock(partial["run_id"], "GOOGL")
+    assert bad["report"] is None and "2025-07-30" in bad["error"]
+    assert not service.store.papers()
+    with pytest.raises(ValueError, match="扫描不完整"):
+        service.paper(partial["run_id"], mode="forward")
+
+    main()
+    result = json.loads(receipt.read_text())
+    assert result["status"] == "completed" and result["result"]["as_of"] == day
+    assert attempts == {"^GSPC": 2, "GOOGL": 2, "ZZZ": 1}
+    account, = service.store.papers()
+    assert {order["ticker"] for order in account["orders"]} == {"GOOGL", "ZZZ"}
+    for order in account["orders"]:
+        plan = order["risk_plan"]
+        row = service.stock(account["run_id"], order["ticker"])
+        assert plan["eligible"] and plan["source_price_hash"] == row["source_hash"]
+    assert len(list((data / "yahoo" / "rejected").rglob("*.json"))) == 2

@@ -6,28 +6,15 @@
 """
 import argparse
 import json
-import sys
-from pathlib import Path
 
 from .config import Config
-from .data import fetch_daily, load_daily
+from .data import fetch_daily
 from .engine import analyze
 
 
 def _load_pair(args):
-    end = args.as_of
-    try:
-        df = fetch_daily(args.ticker, args.start, end, args.data_dir)
-        spx = fetch_daily("SPX", args.start, end, args.data_dir)
-    except Exception as e:  # 网络不可用时回退纯缓存
-        safe = args.ticker.upper().replace("^", "")
-        p1 = Path(args.data_dir) / f"{safe}_{args.start}_{end}.csv"
-        p2 = Path(args.data_dir) / f"SPX_{args.start}_{end}.csv"
-        if not (p1.exists() and p2.exists()):
-            raise
-        print(f"[warn] 在线获取失败（{e}），改用缓存", file=sys.stderr)
-        df, spx = load_daily(p1), load_daily(p2)
-    return df, spx
+    return (fetch_daily(args.ticker, args.start, args.as_of, args.data_dir),
+            fetch_daily("SPX", args.start, args.as_of, args.data_dir))
 
 
 def _fmt(report) -> str:

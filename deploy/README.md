@@ -63,9 +63,9 @@ sudo systemctl enable --now multiedge-paper-monitor.timer
 sudo systemctl list-timers multiedge-paper-monitor.timer
 ```
 
-`--enable-monitor` can activate it during later verified deployments. It runs every five minutes from 09:30 through 16:05 New York time on weekdays. `Persistent=false` avoids interpreting missed timer ticks as past executions; each successful check reconciles available completed bars after actual registration. Actual sessions, holidays, early closes and source freshness are checked against provider session metadata. Missing, stale or discontinuous quotes pause affected processing and appear in `last-paper-monitor.json` and account records. Normalized bars and source hashes are retained under `/var/lib/multiedge/intraday_quotes`; source exchange delay may be unknown. This is OHLC-based Paper simulation, with no brokerage connection.
+`--enable-monitor` can activate it during later verified deployments. The timer wakes every five minutes from 09:30 through 16:05 New York time on weekdays. The shared NYSE schedule skips published holidays and limits routine checks to five minutes after the scheduled close, including early closes. `Persistent=false` avoids replaying timer ticks; decisions still require actual completed provider bars after registration. Missing, stale or discontinuous quotes pause affected processing and appear in `last-paper-monitor.json` and account records. Normalized bars and source hashes are retained under `/var/lib/multiedge/intraday_quotes`; source exchange delay may be unknown.
 
-Check both `last-job.json` and `last-paper-monitor.json`: the daily job also runs close reconciliation, and a successful daily scan does not guarantee complete intraday data.
+Check both `last-job.json` and `last-paper-monitor.json`: the daily job also runs late close reconciliation, and a successful scan does not guarantee complete intraday data. After a delayed Yahoo daily publication, the failed request can be retried for the same date; rejected responses do not block later valid data. See [data reliability](../docs/RESEARCH_PLATFORM.md#拉取可靠性).
 
 ## Independent forward Paper schedule
 

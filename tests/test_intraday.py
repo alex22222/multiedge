@@ -2,7 +2,9 @@
 import copy
 import json
 from datetime import datetime, timezone
+from http.client import IncompleteRead
 from urllib.error import URLError
+from urllib.parse import unquote
 from unittest.mock import patch
 
 import pytest
@@ -282,6 +284,31 @@ def test_loader_surfaces_provider_failure_per_symbol_without_fake_quotes():
         result = fetch_yahoo_intraday(["ABC"], now="2026-11-17T14:42:00+00:00")
     assert set(result["errors"]) == {"ABC", "SPX"}
     assert not result["bars"]
+
+
+@pytest.mark.parametrize("failure, attempts", [("truncated", 3), ("schema", 1)])
+def test_loader_keeps_other_symbols_working_after_one_bad_response(failure, attempts):
+    seen = []
+
+    def request(req, **kwargs):
+        symbol = unquote(req.full_url.split("/chart/")[1].split("?")[0])
+        seen.append(symbol)
+        if symbol == "ABC" and failure == "truncated":
+            class Truncated(Response):
+                def read(self):
+                    raise IncompleteRead(b"partial", 70)
+            return Truncated(yahoo_payload())
+        data = yahoo_payload(symbol)
+        if symbol == "ABC":
+            data["chart"]["result"][0]["meta"] = None
+        return Response(data)
+
+    with patch("urllib.request.urlopen", side_effect=request), patch("multiedge.transport.sleep"):
+        result = fetch_yahoo_intraday(["ABC", "XYZ"], now="2026-11-17T14:42:00+00:00")
+    assert set(result["bars"]) == set(result["sources"]) == {"SPX", "XYZ"}
+    assert len(result["bars"]["XYZ"]) == 2 and result["sources"]["XYZ"]["received_at"]
+    assert set(result["errors"]) == {"ABC"}
+    assert seen == ["^GSPC", *(["ABC"] * attempts), "XYZ"]
 
 
 def test_after_close_reconciliation_uses_actual_close_not_wallclock_age():
