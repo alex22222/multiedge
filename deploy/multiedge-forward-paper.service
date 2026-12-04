@@ -1,0 +1,28 @@
+[Unit]
+Description=Isolated Multi-Edge forward Paper check
+After=network-online.target
+Wants=network-online.target
+ConditionPathIsDirectory=/var/lib/multiedge-forward
+
+[Service]
+Type=oneshot
+User=multiedge-forward
+Group=multiedge-forward
+WorkingDirectory=/opt/multiedge-forward
+EnvironmentFile=/etc/multiedge-forward.conf
+Environment=PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+ExecStart=/opt/multiedge-forward/.venv/bin/python -m multiedge.forward_schedule --state-dir /var/lib/multiedge-forward --experiment-id ${FORWARD_EXPERIMENT_ID}
+TimeoutStartSec=20min
+MemoryMax=200M
+CPUQuota=20%
+TasksMax=24
+Nice=12
+OOMScoreAdjust=400
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+InaccessiblePaths=/var/lib/multiedge
+ReadWritePaths=/var/lib/multiedge-forward
+RestrictSUIDSGID=true
+UMask=0077
