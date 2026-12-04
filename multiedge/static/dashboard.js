@@ -1,14 +1,27 @@
 'use strict';
 
+const themeButton = document.getElementById('theme-button');
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  themeButton.textContent = theme === 'dark' ? '明亮模式' : '深色模式';
+}
+const savedTheme = document.cookie.match(/(?:^|;\s*)hq-theme=(dark|light)(?:;|$)/);
+applyTheme(savedTheme ? savedTheme[1] : 'light');
+themeButton.addEventListener('click', () => {
+  const theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  document.cookie = `hq-theme=${theme}; Path=/; Max-Age=31536000; SameSite=Lax`;
+  applyTheme(theme);
+});
+
 const $ = (id) => document.getElementById(id);
 const numberFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
 const moneyFormat = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 });
 const views = {
-  overview: ['研究总览', 'OBSERVE · VERIFY · ITERATE', '让每一个信号，都有据可查。', '把任务结果、研究判断与验证记录，放在同一张研究台上。'],
-  candidates: ['候选池', 'THE RESEARCH UNIVERSE', '找到值得继续研究的标的。', '从规则信号出发，逐只查看证据、结构和仍待回答的问题。'],
-  paper: ['Paper 验证', 'DECISIONS MEET TIME', '把判断交给时间验证。', '每笔模拟决策留有来源，每个估值点标明日期。'],
-  experiments: ['指标实验', 'BUILD YOUR OWN EDGE', '建立属于你的指标体系。', '独立保存每次调整，与同一份数据上的原始规则做对照。'],
-  validation: ['验证说明', 'KNOW THE EVIDENCE', '知道结果，也知道它的边界。', '明确数据来自哪里、规则如何判定，以及验证实际覆盖了什么。'],
+  overview: [$('page-title').textContent, $('page-subtitle').textContent],
+  candidates: ['候选池', '查看规则判断、技术结构及待补证据。'],
+  paper: ['模拟交易（Paper）', '前向观察和历史回放分别记账。'],
+  experiments: ['指标实验', '用同一快照对照 RSI / MACD 与原始规则。'],
+  validation: ['数据与基准', '查看冻结参考值、验证回执及数据口径。'],
 };
 const edgeLabels = {
   momentum: '动能', volume_pattern: '量能结构', ma_zone: '均线区', sr_flip: '水平结构',
@@ -113,6 +126,12 @@ function sourceLabel(run) {
   return run.source?.name || run.source?.type || run.issue_id || '研究快照';
 }
 
+function priceBasis(value) {
+  if (value === 'unadjusted') return '未复权日线';
+  if (value === 'adjusted') return '复权日线';
+  return value || '待核验';
+}
+
 function verdict(row) {
   return String(row?.verdict || row?.report?.verdict || '未提供').toUpperCase();
 }
@@ -181,12 +200,10 @@ function showView() {
     if (link.dataset.view === view) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   });
-  const [label, eyebrow, title, subtitle] = views[view];
-  $('breadcrumb-current').textContent = label;
-  $('page-eyebrow').textContent = eyebrow;
+  const [title, subtitle] = views[view];
   $('page-title').textContent = title;
   $('page-subtitle').textContent = subtitle;
-  document.title = `${label} · Multi-Edge 策略研究台`;
+  document.title = `${title} · Multi-Edge`;
 }
 
 function runOption(run) {
@@ -216,35 +233,41 @@ function renderOverview() {
   const loaded = run?.result_count ?? rows.length;
   const expected = run?.expected_count;
   const partial = numeric(expected) && Number(loaded) < Number(expected);
+  const failed = run?.counts?.ERROR || 0;
+  const dateMismatch = run?.requested_as_of && run.requested_as_of !== run.as_of;
   const counts = run?.claimed_counts || run?.counts || {};
   $('metric-loaded').textContent = run ? fmt(loaded, 0) : '—';
-  $('metric-loaded-note').textContent = numeric(expected) ? `任务股票池 ${fmt(expected, 0)} 只 · 已载入 ${fmt(loaded, 0)} 只` : '按实际载入明细统计';
+  $('metric-loaded-note').textContent = numeric(expected) ? `股票池 ${fmt(expected, 0)} 只` : '';
   for (const kind of ['BUY', 'WATCH', 'NO']) {
     $(`metric-${kind.toLowerCase()}`).textContent = fmt(counts[kind] ?? counts[kind.toLowerCase()], 0);
-    $(`metric-${kind.toLowerCase()}-label`).textContent = `${kind} · ${run?.claimed_counts ? '任务汇总' : '实际明细'}`;
+    $(`metric-${kind.toLowerCase()}-label`).textContent = run ? `${kind} · ${run.claimed_counts ? '任务汇总' : '实际明细'}` : kind;
   }
-  $('nav-candidate-count').textContent = run ? fmt(rows.length, 0) : '—';
-  $('snapshot-title').textContent = run ? `${sourceLabel(run)} · ${dateLabel(run.as_of)} 收盘快照` : '尚无研究快照';
-  $('snapshot-description').textContent = partial
-    ? `任务汇总覆盖 ${fmt(expected, 0)} 只，目前载入 ${fmt(loaded, 0)} 只明细。全池明细与独立复跑仍需补齐。`
-    : (run?.description || '任务来源、独立复跑与 Paper 结果分别留证；完成状态以验证记录为准。');
-  $('snapshot-status').textContent = partial ? '部分明细' : humanStatus(run?.status || 'pending');
-  $('snapshot-status').className = `badge ${partial || run?.status === 'in_review' ? 'amber' : 'muted'}`;
+  const job = workspace.last_job;
+  const scanFailed = job?.command === 'daily' && job.status === 'failed';
+  $('daily-job-error').hidden = !scanFailed;
+  $('daily-job-error').textContent = scanFailed ? `最近日扫失败${job.error ? `：${job.error}` : ''}` : '';
+  $('snapshot-title').textContent = run ? `${dateLabel(run.as_of)} 收盘 · ${sourceLabel(run)}` : '尚无研究快照';
+  const details = [];
+  if (dateMismatch) details.push(`请求截至 ${dateLabel(run.requested_as_of)}，与实际行情日期不同`);
+  if (failed) details.push(`${fmt(failed, 0)} 只扫描失败`);
+  if (partial) details.push('股票池明细未齐');
+  if (run?.status === 'in_review' && (partial || failed || dateMismatch)) details.push('任务待复审');
+  $('snapshot-description').hidden = !details.length;
+  $('snapshot-description').textContent = details.join(' · ');
+  $('snapshot-status').textContent = failed ? '扫描有失败' : partial ? '部分明细' : dateMismatch ? '截止日不同' : humanStatus(run?.status || 'pending');
+  $('snapshot-status').className = `badge ${failed ? 'error' : partial || dateMismatch || run?.status === 'in_review' ? 'amber' : 'muted'}`;
   const coverage = numeric(expected) && Number(expected) > 0 ? Math.min(100, Number(loaded) / Number(expected) * 100) : null;
   $('coverage-number').textContent = coverage === null ? '—' : `${fmt(coverage, 1)}%`;
-  $('coverage-progress').setAttribute('aria-valuenow', coverage === null ? '0' : String(coverage));
+  if (coverage === null) $('coverage-progress').removeAttribute('aria-valuenow');
+  else $('coverage-progress').setAttribute('aria-valuenow', String(coverage));
   $('coverage-progress').firstElementChild.style.width = `${coverage || 0}%`;
-  $('coverage-note').textContent = coverage === null ? '尚未提供完整股票池规模。' : `${fmt(loaded, 0)} / ${fmt(expected, 0)} 只明细已载入。这里表示明细覆盖率，不表示策略通过率。`;
   $('source-facts').replaceChildren();
-  addFact($('source-facts'), '分析截止日', dateLabel(run?.as_of));
-  addFact($('source-facts'), '来源', sourceLabel(run));
   addFact($('source-facts'), '行情来源', run?.data_snapshot?.provider || '待核验');
-  addFact($('source-facts'), '价格口径', run?.data_snapshot?.price_basis || '待核验');
-  addFact($('source-facts'), '快照状态', humanStatus(run?.status));
+  addFact($('source-facts'), '价格口径', priceBasis(run?.data_snapshot?.price_basis));
   addFact($('source-facts'), '载入时间 · 北京', dateLabel(run?.imported_at, true));
   const issue = safeURL(run?.issue_url);
   $('issue-link').href = issue || '#validation';
-  $('issue-link').textContent = issue ? '打开 Multica 来源任务 ↗' : '查看来源与验证说明 ↗';
+  $('issue-link').textContent = issue ? 'Multica 来源任务 ↗' : '数据与基准 ↗';
   if (issue) {
     $('issue-link').target = '_blank';
     $('issue-link').rel = 'noopener noreferrer';
@@ -253,16 +276,16 @@ function renderOverview() {
     $('issue-link').removeAttribute('rel');
   }
   const replayed = run?.artifact_verification?.csv_json_key_fields_match && run?.config_verified && !partial && rows.length > 0 && rows.every((row) => row.report_available);
+  $('overview-source-note').hidden = !replayed && !run?.claimed_counts;
   $('overview-source-note').textContent = replayed
-    ? '完整明细与行情已取得；全部关键判定字段经独立复跑一致。原任务的复审状态单独保留。'
-    : (run?.claimed_counts ? '卡片仅展示已取得明细；上方 BUY / WATCH / NO 数量来自任务汇总，独立复跑范围见验证说明。' : '卡片展示实际载入的股票明细。');
+    ? '关键判定字段经全池独立复跑一致。'
+    : '仅展示已取得的明细；任务汇总不代表独立复跑。';
   const featured = rows.filter((row) => ['BUY', 'WATCH', 'NO'].includes(verdict(row))).sort((a, b) => ({ BUY: 0, WATCH: 1, NO: 2 }[verdict(a)] ?? 3) - ({ BUY: 0, WATCH: 1, NO: 2 }[verdict(b)] ?? 3)).slice(0, 4);
   $('overview-candidates').replaceChildren();
   for (const row of featured) {
     const card = node('button', 'candidate-card');
     card.type = 'button';
     card.setAttribute('aria-label', `查看 ${row.ticker} 三层研究`);
-    card.append(node('span', 'ticker-symbol', row.ticker));
     const main = node('span', 'candidate-card-main');
     const name = node('span', 'candidate-card-name', row.ticker);
     name.append(badge(verdict(row)));
@@ -271,12 +294,12 @@ function renderOverview() {
     note += numeric(report.target) ? ` · 目标 ${fmt(report.target)}` : ' · 目标尚不可用';
     main.append(name, node('span', 'candidate-card-note', note));
     const price = node('span', 'candidate-card-price', money(row.close ?? report.close));
-    price.append(node('small', '', '快照收盘价'));
+    price.append(node('small', '', '收盘价'));
     card.append(main, price, node('span', 'candidate-card-arrow', '↗'));
     card.addEventListener('click', () => openStock(row.ticker));
     $('overview-candidates').append(card);
   }
-  if (!featured.length) $('overview-candidates').append(node('div', 'empty-state', '尚无股票明细。请先导入真实筛选产物。'));
+  if (!featured.length) $('overview-candidates').append(node('div', 'empty-state', run ? '此快照暂无可用的判定明细。' : '导入筛选结果后查看标的。'));
 }
 
 function layerStatus(layer) {
@@ -305,19 +328,24 @@ function renderCandidates() {
   const all = activeRun?.results || [];
   const search = $('candidate-search').value.trim().toUpperCase();
   const rows = all.filter((row) => (candidateFilter === 'ALL' || verdict(row) === candidateFilter) && String(row.ticker || '').toUpperCase().includes(search));
-  $('candidate-count-note').textContent = `本页 ${rows.length} 只 / 股票池 ${all.length} 只 · 已取明细 ${activeRun?.result_count ?? all.filter((row) => row.verdict !== 'MISSING').length} 只`;
+  const loaded = activeRun?.result_count ?? all.filter((row) => row.verdict !== 'MISSING').length;
+  const counts = [`股票池 ${all.length} 只`];
+  if (loaded !== all.length) counts.push(`已载入 ${loaded} 只`);
+  if (rows.length !== all.length) counts.push(`符合筛选 ${rows.length} 只`);
+  $('candidate-count-note').textContent = activeRun ? counts.join(' · ') : '尚无快照';
   $('candidate-snapshot-badge').textContent = dateLabel(activeRun?.as_of);
   $('candidate-table-body').replaceChildren();
   for (const row of rows) {
     const tr = node('tr');
     const tickerCell = node('td', 'ticker-cell', row.ticker);
-    tickerCell.append(node('small', '', row.company || row.name || row.sector || '单股研究'));
+    const description = [row.company, row.name, row.sector].find((label) => label && label !== row.ticker && label !== '待补充');
+    if (description) tickerCell.append(node('small', '', description));
     const verdictCell = node('td');
     verdictCell.append(badge(verdict(row)));
     const layersCell = node('td');
     layersCell.append(layerDots(row.layers));
     const actionCell = node('td');
-    const action = node('button', 'table-action', '查看三层 ↗');
+    const action = node('button', 'table-action', '查看证据 ↗');
     action.type = 'button';
     action.setAttribute('aria-label', `查看 ${row.ticker} 详情`);
     action.addEventListener('click', () => openStock(row.ticker));
@@ -651,10 +679,13 @@ function renderPaperDailyPnl(data) {
   }
   $('paper-pnl-summaries').hidden = !summaries.length;
   const stockCount = new Set(rows.map((row) => row.ticker)).size;
-  $('paper-daily-count').textContent = `${stockCount} 只股票 · ${visible.length} / ${rows.length} 条每日记录`;
+  const recordCount = visible.length === rows.length ? rows.length : `${visible.length} / ${rows.length}`;
+  $('paper-daily-count').textContent = `${stockCount} 只股票 · ${recordCount} 条记录`;
   const notes = Array.isArray(report.notes) ? report.notes : [];
-  $('paper-daily-note').textContent = notes.join('。');
-  $('paper-daily-note').hidden = !notes.length;
+  $('paper-daily-note').replaceChildren();
+  addEvidence($('paper-daily-note'), notes);
+  $('paper-daily-notes').hidden = !notes.length;
+  if (changedAccount) $('paper-daily-notes').open = false;
   const body = $('paper-daily-body');
   body.replaceChildren();
   const basisLabels = { paper_ledger: '实际 Paper 估值', archive_reconstruction: '依据已归档行情重建', trade_ledger: '成交台账', mixed: '台账与归档行情' };
@@ -686,11 +717,10 @@ function renderPaperEntryAudits(data) {
   const filled = rows.filter((row) => row.status === 'filled').length;
   const rejected = rows.filter((row) => row.status === 'skipped' || row.status === 'rejected').length;
   $('paper-entry-count').textContent = `${rows.length} 个候选 · ${filled} 已成交 / ${rows.length - filled - rejected} 等待 / ${rejected} 拒绝`;
-  $('paper-entry-policy-note').textContent = !selectedPaper
-    ? '选择账户后显示买入前复核规则。'
-    : !v2
-      ? '此账户保留旧版本的原始买入与出场规则；不会把新版本条件追溯应用于已有持仓或历史成交。'
-      : `结构回踩确认 v2 · 每个新候选先核验同区结构与有效前高，完整K线回踩收复后，下一合格开盘重新计算成本后盈亏比，至少 ${fmt(data.entry_policy?.minimum_net_rr || 3)}R 才能模拟买入。初始止损与后续上调沿用同类结构，新旧版本分别记账。${data.entry_policy?.description ? ` ${data.entry_policy.description}` : ''}`;
+  $('paper-entry-policy-note').hidden = !v2;
+  $('paper-entry-policy-note').textContent = v2
+    ? `回踩收复后，用下一合格开盘核验净盈亏比（至少 ${fmt(data.entry_policy?.minimum_net_rr || 3)}R）。`
+    : '';
   const body = $('paper-entry-body');
   body.replaceChildren();
   for (const audit of rows) {
@@ -729,9 +759,9 @@ function renderPaperEntryAudits(data) {
     body.append(tr);
   }
   $('paper-entry-empty').hidden = rows.length > 0;
-  $('paper-entry-empty').textContent = v2
-    ? '新版本已独立登记，尚无买入前复核记录。后续BUY候选的等待、拒绝和成交依据都会保留；无合格机会时不制造交易。'
-    : '此旧版本没有新规则的买入前审计；原成交与每日盈亏仍可在下方查看。';
+  $('paper-entry-empty').textContent = selectedPaper && !v2
+    ? '此账户不使用 v2 入场复核。'
+    : '尚无入场复核。';
 }
 
 function paperStopUpdateDetails(update) {
@@ -762,20 +792,16 @@ function paperStopUpdateDetails(update) {
 
 function renderPaperStopAdjustments(data) {
   const policy = data.trailing_policy;
-  const v2 = paperStrategyVersion(data) === 'structural_retest_v2';
   const adjustments = Array.isArray(data.stop_adjustments) ? data.stop_adjustments : [];
   const applied = new Map(adjustments.map((update) => [update.update_id, { ...update, status: 'applied' }]));
   const proposals = (Array.isArray(data.stop_updates) ? data.stop_updates : []).filter((update) => !applied.has(update.update_id));
   const rows = [...applied.values(), ...proposals].sort((a, b) => String(b.applied_at || b.recorded_at || b.observed_at || b.effective_at || '').localeCompare(String(a.applied_at || a.recorded_at || a.observed_at || a.effective_at || '')));
   const pending = proposals.filter((update) => update.status === 'pending').length;
   $('paper-stop-adjustment-count').textContent = `${adjustments.length} 次已生效上调${pending ? ` · ${pending} 项待生效` : ''}`;
-  $('paper-trailing-policy-note').textContent = !selectedPaper
-    ? '选择账户后显示移动止损规则与生效时间。'
-    : data.automation_disabled
-      ? '该历史账户已停用；这里只展示原样保留的评估与调整记录。'
-      : policy
-        ? `${v2 ? '新版本自账户登记起冻结结构跟踪规则，不中途转换旧持仓。' : '旧版本移动止损已启用。'}${policy.enabled_at ? ` ${paperTime(policy.enabled_at)} 北京时间登记。` : ''}${v2 ? ` ${policy.description || '仅按入场后的确认更高低点与均线共振评估上调，沿用初始结构依据。'}` : '按已完成日线评估20日均线区和确认的更高低点。'}后续合格交易时段生效，盘中每5分钟检查；只提高、不放宽，初始风险与R基准保持不变。${policy.version || policy.policy_version ? `规则 ${policy.version || policy.policy_version}。` : ''}`
-        : '此账户未启用移动止损，继续按已登记的初始出场价位执行。';
+  $('paper-trailing-policy-note').hidden = !policy;
+  $('paper-trailing-policy-note').textContent = policy
+    ? `规则 ${policy.version || policy.policy_version || '未提供'}${policy.enabled_at ? ` · 登记 ${paperTime(policy.enabled_at)}（北京）` : ''} · 只上移，初始 R 不变。`
+    : '';
   const body = $('paper-stop-adjustments-body');
   body.replaceChildren();
   const labels = { applied: '已生效上调', pending: '待生效计划', no_change: '无需上调', position_closed: '持仓已关闭' };
@@ -797,9 +823,7 @@ function renderPaperStopAdjustments(data) {
     body.append(row);
   }
   $('paper-stop-adjustments-empty').hidden = rows.length > 0;
-  $('paper-stop-adjustments-empty').textContent = policy
-    ? '尚无移动止损评估或已生效上调；只使用判断时已可用的完整行情，实际启用后才执行，不补记此前调整。'
-    : '尚无移动止损调整记录。';
+  $('paper-stop-adjustments-empty').textContent = selectedPaper && !policy ? '此账户未启用移动止损。' : '尚无评估或调整。';
 }
 
 function renderPaperFormPlan() {
@@ -813,11 +837,11 @@ function renderPaperFormPlan() {
   $('paper-percent-fields').hidden = !fixed;
   for (const name of ['stop_loss_percent', 'take_profit_percent']) form.elements[name].disabled = !fixed;
   $('paper-plan-preview').textContent = v2
-    ? '结构回踩确认 v2：BUY先成为候选，完整K线回踩收复后，下一合格开盘复核成本后RR至少3R；无有效目标不新买。初始止损与后续更高低点跟踪沿用同类结构，独立记账，不转换旧持仓。'
+    ? 'v2 只登记原始 BUY。回踩确认、有前高目标且开盘复核净盈亏比至少 3R 后，才可模拟成交。'
     : !fixed
-      ? '旧结构口径：读取信号日结构价位，在原规则下验证；无有效前高时仅跟踪结构止损。不会给旧持仓追加v2规则。'
+      ? '沿用信号日结构；无有效前高时仅跟踪止损。'
     : stop > 0 && target > 0
-      ? `自定义实验：按模拟买入价设置止损 ${fmt(stop)}%、止盈 ${fmt(target)}%，计划约 ${fmt(target / stop)}R，未扣成本。这组比例不是视频的通用规则。`
+      ? `以模拟买入价为基准，计划盈亏比 ${fmt(target / stop)}R（未扣成本）。`
       : '填写有效的止损距离和止盈目标后，显示计划盈亏比。';
 }
 
@@ -874,9 +898,7 @@ function renderPaperHistory() {
     body.append(tr);
   }
   $('paper-history-empty').hidden = rows.length > 0;
-  $('paper-history-empty').textContent = mode === 'forward'
-    ? '所有前向账户尚无已平仓交易；未成交候选与仍在持有的股票不会记作平仓。'
-    : '尚无历史回放的平仓记录。';
+  $('paper-history-empty').textContent = mode === 'forward' ? '尚无前向平仓。' : '尚无回放平仓。';
 }
 
 function renderPaper() {
@@ -885,21 +907,17 @@ function renderPaper() {
   const trades = Array.isArray(data.trades) ? data.trades : [];
   const plan = paperPlan(data);
   const v2 = plan.version === 'structural_retest_v2';
+  $('paper-account-plan').hidden = !selectedPaper;
   $('paper-account-plan-title').textContent = selectedPaper ? `${plan.label}${data.trailing_policy && !data.automation_disabled ? ' + 移动止损' : ''}` : '等待选择账户';
-  $('paper-account-plan-detail').textContent = !selectedPaper
-    ? '成交后显示冻结的止损、止盈与实际执行记录。'
-    : plan.mode === 'fixed_percent'
-      ? `计划盈亏比约 ${fmt(plan.rr)}R，未扣费用与滑点。BUY 登记后等待符合条件的真实行情；以模拟买入价冻结止损与止盈，按后续股价验证出场。`
-      : v2
-        ? '本版本从真实登记时间开始独立运行。买入前确认回踩、有效前高与至少3R成本后盈亏比；初始保护和后续上调都基于同类共振结构，旧两笔亏损保留在旧账户。'
-        : `旧版本保留初始结构与风险计划${data.trailing_policy ? '及已登记的移动止损规则，初始R基准不变' : ''}。无有效前高时跟踪结构止损；不会将新v2规则应用于此账户的已有持仓。`;
+  const showFixedRR = selectedPaper && plan.mode === 'fixed_percent' && numeric(plan.rr);
+  $('paper-account-plan-detail').hidden = !showFixedRR;
+  $('paper-account-plan-detail').textContent = showFixedRR ? `计划盈亏比 ${fmt(plan.rr)}R（未扣成本）` : '';
   const execution = data.execution_model || data.config?.execution_model;
   const monitor = data.monitor || {};
   const quoteSources = Object.entries(monitor.quote_sources || {});
   const monitoring = [];
-  if (selectedPaper) monitoring.push(data.automation_disabled ? '旧示例已停用 · 仅查看保留的账本' : execution === 'intraday_5m' ? '盘中每 5 分钟检查（真实 5 分钟 K 线模拟）' : '日线 OHLC 模拟');
+  if (selectedPaper) monitoring.push(data.automation_disabled ? '已停用账户' : execution === 'intraday_5m' ? '5 分钟 K 线模拟' : '日线 OHLC 模拟');
   if (monitor.last_checked_at || data.last_checked_at) monitoring.push(`最近检查 ${paperTime(monitor.last_checked_at || data.last_checked_at)}（北京时间）`);
-  if (data.data_as_of) monitoring.push(`行情截至 ${paperTime(data.data_as_of)}`);
   if (quoteSources.length) {
     monitoring.push(`${quoteSources.length} 个行情来源 · ${quoteSources.filter(([, source]) => source.stale).length} 个过期`);
     if (quoteSources.some(([, source]) => !numeric(source.exchange_delay_seconds))) monitoring.push('交易所行情延迟未核实');
@@ -916,7 +934,6 @@ function renderPaper() {
   if (data.data_stale) gaps.push(`行情未通过时效检查${data.data_as_of ? `（最新 ${paperTime(data.data_as_of)}）` : ''}`);
   for (const [ticker, error] of Object.entries(monitor.errors || {})) gaps.push(`${ticker} 行情检查失败：${error}`);
   for (const [ticker, error] of Object.entries(monitor.trailing_errors || {})) gaps.push(`${ticker} 移动止损计算暂停：${error}`);
-  if (selectedPaper && !positions.length && !trades.length) gaps.push('尚无模拟成交记录，当前资金不代表策略验证收益');
   $('paper-data-note').hidden = !gaps.length;
   $('paper-data-note').textContent = gaps.join('。');
   renderPaperEntryAudits(data);
@@ -998,18 +1015,14 @@ function renderPaper() {
   const assumptions = $('paper-assumptions');
   assumptions.replaceChildren();
   if (selectedPaper) {
+    if (data.account_id) assumptions.append(node('p', '', `账户 ID：${data.account_id}`));
     assumptions.append(node('p', '', `手续费 ${fmt(data.config?.fee_bps)} bps · 滑点 ${fmt(data.config?.slippage_bps)} bps · 账户每笔风险预算 ${numeric(data.config?.risk_fraction) ? `${fmt(data.config.risk_fraction * 100)}%` : '未提供'}`));
     assumptions.append(node('p', '', `出场方案：${plan.label}${numeric(plan.rr) ? ` · 计划盈亏比 ${fmt(plan.rr)}R，未扣费用与滑点` : ''}`));
-    if (plan.mode === 'structural') assumptions.append(node('p', '', v2
-      ? 'v2入场条件与持仓跟踪在开户时冻结，旧持仓不迁移。实际买入前以已结束K线确认回踩，后续开盘重新核验费用、滑点和至少3R的盈亏比；后续只在入场后确认更高低点与均线同区共振时上移同类保护。3R、确认周期及ATR缓冲为本项目待验证的机械规则。'
-      : data.trailing_policy
-      ? '初始结构、仓位与R基准保留原样；持仓后用已完成日线的20MA/EMA20区间及确认的更高低点评估，只上移止损。调整记录区分登记、计划生效、实际生效和核验时间；目标缺失时不补固定百分比。确认周期、ATR缓冲、美分取整和生效规则是项目量化定义。'
-      : '逐股识别初始结构价位，保存信号时的依据。此账户按初始止损与目标执行，未启用持仓后的移动止损；目标缺失时不补固定百分比。'));
-    if (data.automation_disabled) assumptions.append(node('p', '', `旧示例已停用：${data.legacy_reason || '仅保留原账本，不新增或推进自动交易。'}`));
-    if (execution === 'intraday_5m') assumptions.append(node('p', '', '前向记录使用已结束的真实 5 分钟 K 线。BUY 登记后，从符合条件的后续行情开始模拟；行情可能延迟，检查时间与行情时间分别保留。'));
-    const basis = { unadjusted: execution === 'intraday_5m' ? '未复权 5 分钟 K 线' : '未复权日线', adjusted: execution === 'intraday_5m' ? '复权 5 分钟 K 线' : '复权日线' }[data.price_basis] || data.price_basis || '口径未提供';
+    const intraday = execution === 'intraday_5m';
+    const signalBasis = intraday ? data.signal_price_basis : data.price_basis;
     const provider = { marketwatch: 'MarketWatch', yahoo: 'Yahoo Finance' }[data.provider_id] || data.provider_id || '来源未提供';
-    assumptions.append(node('p', '', `行情来源：${provider} · ${basis}`));
+    assumptions.append(node('p', '', `信号日线：${provider} · ${priceBasis(signalBasis)}`));
+    if (intraday) assumptions.append(node('p', '', `执行行情：${data.price_basis || 'Yahoo Finance · 完整 5 分钟 K 线'}`));
     if (quoteSources.length) {
       const details = node('details');
       details.append(node('summary', '', `查看 ${quoteSources.length} 个行情来源的时效核验`));
@@ -1023,9 +1036,13 @@ function renderPaper() {
       assumptions.append(details);
     }
     const list = node('ul', 'evidence-list');
-    addEvidence(list, data.assumptions || []);
-    assumptions.append(list);
-  } else assumptions.textContent = '选择账户后显示对应的费用、滑点和成交规则。';
+    addEvidence(list, v2 ? [
+      '开户时冻结政策，不追溯改写历史。入场和移动止损的依据分别见对应台账。',
+      '按含双边成本的初始净风险定仓；已实现 R 用初始价差风险。跳空亏损可能超过预算。',
+      '跳空按开盘，单根 K 线双触发先止损；缺盘中行情不推测成交。不含分红或拆股会计。',
+    ] : (data.assumptions || []));
+    if (list.childElementCount) assumptions.append(list);
+  } else assumptions.textContent = '尚未选择账户。';
 }
 
 function svgNode(tag, attributes = {}, text) {
@@ -1041,7 +1058,7 @@ function renderEquity(curve) {
   const container = $('equity-chart');
   container.replaceChildren();
   if (!values.length) {
-    container.append(node('div', 'empty-state', '尚无权益观察。首个估值点产生后会在这里显示。'));
+    container.append(node('div', 'empty-state', '尚无权益估值。'));
     return;
   }
   const width = 700, height = 220, left = 68, right = 12, top = 14, bottom = 34;
@@ -1135,13 +1152,13 @@ function renderValidation() {
   const baseline = workspace.baseline?.reference || workspace.baseline?.expected || workspace.baseline || {};
   $('baseline-facts').replaceChildren();
   for (const [label, value] of [
-    ['基准判定', baseline.verdict || 'BUY'],
-    ['冻结趋势线', fmt(baseline.trendline ?? baseline.trendline_level ?? 185.33)],
-    ['水平结构', fmt(baseline.sr_flip ?? baseline.sr_level ?? 184.33)],
-    ['止损 / 目标', `${fmt(baseline.stop ?? 184.91)} / ${fmt(baseline.target ?? 207.05)}`],
-    ['参考盈亏比', `${fmt(baseline.rr ?? 4.25)}R`],
+    ['基准判定', baseline.verdict || '—'],
+    ['冻结趋势线', fmt(baseline.trendline ?? baseline.trendline_level)],
+    ['水平结构', fmt(baseline.sr_flip ?? baseline.sr_level)],
+    ['止损 / 目标', `${fmt(baseline.stop)} / ${fmt(baseline.target)}`],
+    ['参考盈亏比', numeric(baseline.rr) ? `${fmt(baseline.rr)}R` : '—'],
   ]) addFact($('baseline-facts'), label, value);
-  $('baseline-verification').textContent = workspace.baseline?.summary || '这里展示冻结参考值；独立复跑结果见本轮验证回执。';
+  $('baseline-verification').textContent = workspace.baseline?.summary || '复跑结果以验证回执为准。';
   const validation = workspace.validation || {};
   const receipt = $('validation-receipt');
   receipt.replaceChildren();
@@ -1327,7 +1344,10 @@ $('paper-form').addEventListener('submit', async (event) => {
     selectedPaper = account.account || account;
     await loadWorkspace();
     renderPaperAccounts();
-    setFormStatus('paper-form-status', '验证账户已记录。成交、等待或数据缺口请查看右侧与下方台账。');
+    setFormStatus('paper-account-status', '验证账户已记录。');
+    setFormStatus('paper-form-status', '');
+    form.closest('details').open = false;
+    $('paper-account-select').focus();
     toast('Paper 验证已记录');
   } catch (error) {
     setFormStatus('paper-form-status', error.message, true);
@@ -1341,17 +1361,23 @@ $('paper-history-mode').addEventListener('change', renderPaperHistory);
 for (const id of ['paper-pnl-ticker', 'paper-pnl-date']) $(id).addEventListener('change', () => renderPaperDailyPnl(paperLedger(selectedPaper)));
 for (const name of ['stop_loss_percent', 'take_profit_percent']) $('paper-form').elements[name].addEventListener('input', renderPaperFormPlan);
 $('paper-account-select').addEventListener('change', async () => {
-  const id = $('paper-account-select').value;
+  const select = $('paper-account-select');
+  const id = select.value;
   if (!id) return;
+  setFormStatus('paper-account-status', '');
   try {
     const account = await api(`api/paper?${new URLSearchParams({ id })}`);
+    if (select.value !== id) return;
     selectedPaper = account.account || account;
     renderPaper();
   } catch (error) {
-    setFormStatus('paper-form-status', error.message, true);
+    if (select.value !== id) return;
+    select.value = selectedPaper?.account_id || '';
+    setFormStatus('paper-account-status', error.message, true);
   }
 });
 window.addEventListener('hashchange', showView);
 renderPaperFormPlan();
+renderExperimentMode();
 showView();
 loadWorkspace();

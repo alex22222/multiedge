@@ -1,6 +1,12 @@
-# ARCHITECTURE.md — 多趋势验证买入系统架构
+# Multi-Edge 系统架构
 
-## 总览
+- **研究台**：`app.py` 提供静态页面和 JSON API；`dashboard.py` 的 `ResearchService` 读取研究快照、证据、实验配置和 Paper 账本。`research.py` 用 SQLite 保存状态。网页展示保存的结果，不重算策略。
+- **主库任务**：`jobs.py` 导入冻结股票池或用 Yahoo 日线扫描。`intraday.py` 用已完成的 5 分钟 K 线推进 Paper；`paper.py` 保留日线回放及旧日线模型。行情缓存与账户账本独立于代码发布。
+- **独立前向试验**：`agent_forward.py` 和 `forward_schedule.py` 在专用研究库里比较两套冻结政策；`agent.py` 记录规则快照和交易卡。它们复用研究服务，不是网页的操作入口。
+
+## 冻结日线引擎
+
+以下是旧单股 CLI、报告和新研究台共用的核心。单股入口默认读 MarketWatch；服务器扫描先取 Yahoo，再把行情传给同一引擎。
 
 ```
 ticker + as_of ──▶ data.py ──▶ indicators.py ──▶ edges.py ──▶ engine.py ──▶ 报告(文本/JSON)
@@ -9,7 +15,7 @@ ticker + as_of ──▶ data.py ──▶ indicators.py ──▶ edges.py ─�
               缓存 data/*.csv     pivot/30周SMA    打分 0-100    判定/止损/风险
 ```
 
-纯 Python（≥3.10），依赖仅 `pandas`、`numpy`、`pytest`（见 `requirements.txt`）。无状态——给定同一数据快照输出唯一。
+核心判定无状态：给定同一行情快照与参数，输出相同。研究台与 Paper 账户有持久状态。
 
 ## 模块
 
@@ -96,10 +102,10 @@ Google 案例：线 5/22—6/30，斜率 **+0.178/根K线**，突破日 7/17。�
 - 事件标记 ①②③ + 底部图例；同日多标记水平自动错开。锚点在窗口外时标注「链点 MM-DD（锚点 MM-DD 在图左外侧）」，不把首个链点误标为锚。
 - SVG 文本逐元素 `font-family="'Noto Sans CJK SC','Microsoft YaHei',sans-serif"`（cairosvg 不做字体栈回退，首个族必须存在；浏览器正常回退）。
 
-### `multiedge/app.py` — 本地交互（加分项；第 12 轮起默认 start 与 report 同为 LONG_START）
-- 标准库 `http.server`，**只监听 127.0.0.1**（`python -m multiedge.app [--port 8321]`），`/` 为输入表单，`/report?ticker=&as_of=` 渲染与静态报告完全相同的页面；异常如实返回 500 页。
+### `multiedge/app.py` — 单股报告入口
+- `python -m multiedge.app` 默认监听 `127.0.0.1:8321`。`/` 是研究台，`/analyze` 是单股输入表单，`/report?ticker=&as_of=` 使用与静态报告相同的渲染。
 
-## 测试（tests/，52+ 用例）
+## 核心回归测试
 
 - `test_indicators.py`：ATR/MA/pivot/RS/momentum_peak 数值正确性；
 - `test_google_case.py`：

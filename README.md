@@ -1,71 +1,28 @@
-# Multi-Edge（多趋势验证买入系统）
+# Multi-Edge · 美股策略研究台
 
-从 J Law（Chart Fanatics）视频观点建模的研究/回看验证工具。输入一只股票和截止日期，系统会评估各观点与指标的成熟度，并给出是否出现多趋势验证买入信号的初步判定。
+用 J Law 的多趋势验证规则做三件事：**收盘后筛选股票、复核候选证据、模拟交易并复盘**。`BUY` 是研究信号，不是订单；系统不接券商，也不下真实订单。
 
-**这是研究工具，不构成投资建议，也不能作为下单依据。**
+1. **研究总览 → 候选池**：查看扫描日期、数据覆盖和 `BUY / WATCH / NO`，点开标的查看催化、板块和技术证据。
+2. **模拟交易（Paper）**：历史回放和前向观察独立记账；从账户查看持仓、入场复核、止损和盈亏。
+3. **指标实验**：用同一快照对照 RSI/MACD 配置与原始规则，不覆盖基准。**数据与基准**页保存验收口径。
 
-## 快速开始
+## 本地打开
 
-```bash
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-
-# 对一只股票跑判定
-.venv/bin/python -m multiedge.cli GOOGL --as-of 2025-08-01
-
-# 历史逐日扫描
-.venv/bin/python -m multiedge.cli GOOGL --as-of 2025-08-08 --scan 2025-04-01 2025-08-08
-
-# 测试
-.venv/bin/python -m pytest tests/ -q
-```
-
-## 可视化报告
-
-生成单个自包含 HTML（样式和图表全部内联，打开时不需要联网）：
+用 Python 3.10+ 初始化仓库中的 GOOGL、NVDA 历史样例，不需要拉取新行情：
 
 ```bash
-.venv/bin/python -m multiedge.report GOOGL --as-of 2025-08-01 -o reports/GOOGL_2025-08-01.html
-```
-
-`reports/` 下预生成了三份示例：
-
-- `GOOGL_2025-08-01.html`：视频中的 Google 案例，判定为 BUY
-- `GOOGL_2025-06-30.html`：对照案例，判定为 NO
-- `NVDA_2025-11-14.html`：止损/目标不可用时的示例，判定为 NO
-
-用浏览器双击即可打开。
-
-本地交互页面（输入股票代码和日期）只监听本机：
-
-```bash
-.venv/bin/python -m multiedge.app    # 默认 8321 端口
-# 浏览器打开 http://127.0.0.1:8321/
-```
-
-页面上的数字都来自引擎输出，渲染层不会重新计算指标或判定。
-
-## 服务器研究台与 Paper
-
-新增研究台展示任务来源、冻结候选池、单股认知/直觉/技术三层证据、独立 Paper 账户及 RSI/MACD 指标实验。先初始化历史验收样例：
-
-```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
 .venv/bin/python -m multiedge.jobs seed --data-dir data --state-dir state
 .venv/bin/python -m multiedge.app --state-dir state
 ```
 
-原始判定规则保持冻结。历史回放与前向 Paper 分开记录；服务器新增 Yahoo 数据源与原始 MarketWatch 验收缓存分别留档。详细口径、验证边界和任务导入见 [研究平台说明](docs/RESEARCH_PLATFORM.md)，部署见 [部署说明](deploy/README.md)。
+访问 [127.0.0.1:8321](http://127.0.0.1:8321/)。单股报告另见 [`/analyze`](http://127.0.0.1:8321/analyze) 或 [`reports/`](reports/) 中可离线打开的样例。运行测试：`.venv/bin/python -m pytest -q`。
 
-## 文档
+## 项目入口
 
-- `PRD.md`：需求、买入判定规则，以及视频之外的操作化假设
-- `ARCHITECTURE.md`：模块、数据流、边缘打分
-- `VIEWPOINTS.md`：视频观点清单（带时间戳）
-- `ITERATION_LOG.md`：迭代记录
+- [`multiedge/`](multiedge/)：`app` 和 `static/` 是网页，`jobs` 负责导入、日扫和盘中检查；原始判定在 `engine`，共用研究服务在 `dashboard`。
+- [`data/`](data/)、[`reports/`](reports/)、[`tests/`](tests/)：历史样例行情、可离线查看的报告、回归测试。运行状态留在独立的 SQLite 目录（本地 `state/`）。
+- [`deploy/`](deploy/)：服务及定时任务。服务器扫描与盘中 5 分钟行情使用 Yahoo Finance，和 MarketWatch 历史验收缓存分开。
 
-## 数据
-
-默认使用 MarketWatch 历史 CSV（Dow Jones，未复权口径）。`data/` 中缓存了 GOOGL、NVDA 和标普 500（SPX）的示例区间，可直接复现上述报告和测试。没有缓存时会按需下载。
-
-## 许可
-
-未添加许可证。如需明确开源条款，请在仓库中补充 LICENSE。
+深入阅读：[系统架构](ARCHITECTURE.md) · [数据与 Paper 规则](docs/RESEARCH_PLATFORM.md) · [Agent 快照、双臂试验与周度复盘（CLI）](docs/AGENT_OPERATIONS.md) · [部署](deploy/README.md)
